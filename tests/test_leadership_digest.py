@@ -1,0 +1,307 @@
+"""Unit tests for the leadership hourly Telegram digest and get_tech_alert_metrics."""
+
+from __future__ import annotations
+
+import html
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from voice_insights.alerting.leadership_digest import (
+    CircleRow,
+    LeadershipDigestData,
+    ModelStats,
+    build_circle_insights,
+    compute_status,
+    conv_trend_word,
+    format_arrow_delta,
+    format_count_delta,
+    format_pct_change,
+    format_pp_delta,
+    render_leadership_digest,
+    safe_pct,
+    sort_circles,
+)
+from voice_insights.alerting.monitor import get_tech_alert_metrics
+from voice_insights.alerting.store import MetricsStore
+
+
+def _unwrap_pre(rendered: str) -> str:
+    assert rendered.startswith("<pre>") and rendered.endswith("</pre>")
+    return html.unescape(rendered[5:-6])
+
+
+class TestLeadershipDigest(unittest.TestCase):
+    def test_conversion_maths_and_trend_words(self) -> None:
+        self.assertEqual(round(safe_pct(24, 252), 1), 9.5)
+        self.assertEqual(round(safe_pct(24, 466), 1), 5.2)
+        self.assertEqual(conv_trend_word(1.0), "up")
+        self.assertEqual(conv_trend_word(2.5), "up")
+        self.assertEqual(conv_trend_word(-1.0), "down")
+        self.assertEqual(conv_trend_word(-3.2), "down")
+        self.assertEqual(conv_trend_word(0.9), "steady")
+        self.assertEqual(conv_trend_word(-0.9), "steady")
+        self.assertEqual(conv_trend_word(0.0), "steady")
+        self.assertEqual(conv_trend_word(None), "steady")
+
+    def test_delta_formatting(self) -> None:
+        self.assertEqual(format_count_delta(466, 132), "(+334)")
+        self.assertEqual(format_count_delta(466, 132, "vs yesterday"), "(+334 vs yesterday)")
+        self.assertEqual(format_count_delta(10, 15), "(-5)")
+        self.assertEqual(format_count_delta(10, 10), "(+0)")
+        self.assertEqual(format_count_delta(10, None), "(n/a)")
+
+        self.assertEqual(format_pp_delta(1.2), "(+1.2pp)")
+        self.assertEqual(format_pp_delta(-0.1), "(-0.1pp)")
+        self.assertEqual(format_pp_delta(-0.1, unit="%"), "(-0.1%)")
+        self.assertEqual(format_pp_delta(None), "(n/a)")
+        self.assertEqual(format_pct_change(47, 18), "(+161% vs yesterday)")
+        self.assertEqual(format_pct_change(10, 0), "(+100% vs yesterday)")
+        self.assertEqual(format_pct_change(0, 0), "(0% vs yesterday)")
+        self.assertEqual(format_pct_change(10, None), "(n/a vs yesterday)")
+
+        self.assertEqual(format_arrow_delta(8.8), "▲8.8")
+        self.assertEqual(format_arrow_delta(-9.5), "▼9.5")
+        self.assertEqual(format_arrow_delta(0.0), "–")
+        self.assertEqual(format_arrow_delta(-0.04), "–")
+        self.assertEqual(format_arrow_delta(None), "–")
+
+    def test_low_volume_flagging_and_circle_sorting(self) -> None:
+        circles = [
+            CircleRow("PB", calls=34, spoke=11, bookings=3, conv_override=27.3, delta_pp_override=27.3),
+            CircleRow("UPE", calls=189, spoke=113, bookings=11, conv_override=9.7, delta_pp_override=-9.5),
+            CircleRow("BHJ", calls=54, spoke=32, bookings=3, conv_override=9.4, delta_pp_override=1.0),
+            CircleRow("HP", calls=66, spoke=34, bookings=3, conv_override=8.8, delta_pp_override=8.8),
+            CircleRow("UPW", calls=39, spoke=20, bookings=1, conv_override=5.0, delta_pp_override=-4.1),
+            CircleRow("DEL", calls=14, spoke=7, bookings=0, conv_override=0.0, delta_pp_override=0.0),
+            CircleRow("CUSTOM", calls=10, spoke=5, bookings=0),
+        ]
+        ordered = sort_circles(circles)
+        self.assertEqual(
+            [c["label"] for c in ordered],
+            [
+                "UP East",
+                "Himachal",
+                "Bihar/Jhar.",
+                "UP West",
+                "Punjab*",
+                "Delhi*",
+                "CUSTOM*",
+            ],
+        )
+        insights = build_circle_insights(ordered, total_bookings=21)
+        self.assertEqual(len(insights), 3)
+        self.assertTrue(insights[0].startswith("👉 UP East leads") and "— watch." in insights[0])
+        self.assertIn("UP West", insights[1])
+        self.assertEqual(insights[2], "👉 Zero bookings so far: Delhi, CUSTOM.")
+
+    def test_total_reconciliation_and_discrepancy_warnings(self) -> None:
+        data = LeadershipDigestData(
+            report_date="2026-12-30",
+            window_end_hour=10,
+            answered=466,
+            spoke=252,
+            silent=171,
+            voicemail=43,
+            agreed=27,
+            bookings=24,
+            drop10s_count=169,
+            bot_accurate_count=219,
+            hallucinations=2,
+            false_link_claims=0,
+            cbo_link_fail_counter=2,  # Intentionally differs from agreed - bookings = 3
+            y_answered=132,
+            y_bookings=8,
+            y_conv_spoke_override=9.6,
+            circles=[
+                # Intentionally sums to 465 instead of 466
+                CircleRow("UPE", calls=400, spoke=210, bookings=20, y_spoke=80, y_bookings=10),
+                CircleRow("HP", calls=65, spoke=42, bookings=4, y_spoke=20, y_bookings=1),
+            ],
+            gpt=ModelStats("GPT-4.1", 277, 141, 10, 1.8),
+            gemini=ModelStats("Gemini", 189, 111, 14, 1.7),
+            last_hr_latency_sec=2.1,
+            speech_drops=1,
+            timeouts=2,
+        )
+        with self.assertLogs("voice_insights.alerting.leadership_digest", level="WARNING") as cm:
+            rendered = render_leadership_digest(data)
+        text = _unwrap_pre(rendered)
+
+        self.assertTrue(any("Circle sum differs from funnel TOTAL" in m and "465" in m and "466" in m for m in cm.output))
+        self.assertTrue(any("Booking-link failure discrepancy" in m for m in cm.output))
+
+        # Single source of truth across IN ONE LINE, Funnel, and TOTAL
+        self.assertIsNotNone(re.search(r"TOTAL\s+466\s+24\s+9\.5\s+▼0\.1", text))
+        self.assertIn("Conv (spoke):   9.5% (-0.1pp)", text)
+        self.assertIn("24 bookings (+200% vs yesterday)", text)
+        self.assertIn("Conversion steady: 9.5% (-0.1%)", text)
+
+        # Mobile iPhone Telegram <pre> width check: every tabular/funnel row must stay <= 35 chars
+        for ln in text.splitlines():
+            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Conv (", "Drop ", "Circle ", "UP East", "Himachal", "TOTAL", "Calls ", "Conversion ", "Avg reply ")):
+                self.assertLessEqual(len(ln), 35, f"Line exceeds 35-char mobile width ({len(ln)}): {ln!r}")
+
+        for forbidden in ("Disposition", "circleId", "get_prospective_plans", "HTTP 400", "ACTIVE ALERTS"):
+            self.assertNotIn(forbidden, text)
+        self.assertLess(len(rendered), 4096)
+
+    def test_divide_by_zero_guards(self) -> None:
+        data = LeadershipDigestData(
+            report_date="2026-12-30",
+            window_end_hour=10,
+            answered=0,
+            spoke=0,
+            silent=0,
+            voicemail=0,
+            agreed=0,
+            bookings=0,
+            drop10s_count=0,
+            bot_accurate_count=0,
+            hallucinations=0,
+            false_link_claims=0,
+            circles=[CircleRow("DEL", calls=0, spoke=0, bookings=0)],
+            gpt=ModelStats("GPT-4.1", 0, 0, 0, None),
+            gemini=ModelStats("Gemini", 0, 0, 0, None),
+            last_hr_latency_sec=None,
+        )
+        rendered = render_leadership_digest(data)
+        text = _unwrap_pre(rendered)
+        for bad in ("NaN", "Infinity", "None"):
+            self.assertNotIn(bad, text)
+        self.assertIsNone(re.search(r"\b(?:nan|inf)\b", text, re.I))
+        self.assertIn("0.0%", text)
+        self.assertIn("(n/a)", text)
+
+    def test_status_logic(self) -> None:
+        # P0: 0 bookings after 2+ hours
+        self.assertEqual(compute_status(0, 0, 0, None, 1.0, hours_elapsed=2)[:2], ("🔴", "P0"))
+        # Not P0 in hour 1 with 0 bookings
+        self.assertEqual(compute_status(0, 0, 0, None, 1.0, hours_elapsed=1)[:2], ("🟢", "HEALTHY"))
+        # P0: booking-link fail >= 25% of agreed
+        self.assertEqual(compute_status(6, 8, 2, 0.0, 1.0, hours_elapsed=2)[:2], ("🔴", "P0"))
+        # P0: conv_spoke drop >= 5pp
+        self.assertEqual(compute_status(20, 20, 0, -5.0, 1.0, hours_elapsed=3)[:2], ("🔴", "P0"))
+        # WATCH: any booking-link failure > 0 (below 25%)
+        self.assertEqual(compute_status(24, 27, 3, -0.1, 1.2, hours_elapsed=1)[:2], ("🟠", "WATCH"))
+        # WATCH: conv drop >= 2pp
+        self.assertEqual(compute_status(20, 20, 0, -2.5, 1.0, hours_elapsed=3)[:2], ("🟠", "WATCH"))
+        # WATCH: latency > 1.5s
+        self.assertEqual(compute_status(20, 20, 0, 0.5, 1.8, hours_elapsed=3)[:2], ("🟠", "WATCH"))
+        # HEALTHY: all clear
+        self.assertEqual(compute_status(20, 20, 0, 0.5, 1.2, hours_elapsed=3)[:2], ("🟢", "HEALTHY"))
+
+    def test_html_escaping_and_tech_alert_metrics(self) -> None:
+        data = LeadershipDigestData(
+            report_date="2026-12-30",
+            window_end_hour=10,
+            answered=100,
+            spoke=50,
+            silent=40,
+            voicemail=10,
+            agreed=5,
+            bookings=5,
+            drop10s_count=20,
+            bot_accurate_count=45,
+            hallucinations=0,
+            false_link_claims=0,
+            circles=[CircleRow("BHJ", calls=100, spoke=50, bookings=5)],
+            gpt=ModelStats("GPT-4.1", 50, 25, 2, 1.2),
+            gemini=ModelStats("Gemini", 50, 25, 3, 1.1),
+            last_hr_latency_sec=1.2,
+        )
+        rendered = render_leadership_digest(data)
+        self.assertIn("J&amp;K", render_leadership_digest(
+            LeadershipDigestData(
+                report_date="2026-12-30", window_end_hour=10, answered=10, spoke=5, silent=4, voicemail=1,
+                agreed=1, bookings=1, drop10s_count=2, bot_accurate_count=5, hallucinations=0, false_link_claims=0,
+                circles=[CircleRow("JK", calls=10, spoke=5, bookings=1)],
+            )
+        ))
+        self.assertIn("(&lt;1.5s goal)", rendered)
+        self.assertIn("✅ Gemini better", rendered)
+
+        with tempfile.TemporaryDirectory() as td:
+            store = MetricsStore(Path(td) / "test.db")
+            summary = {
+                "date_ist": "2026-12-30",
+                "hour_ist": 9,
+                "all_connected": 50,
+                "human_spoken": 30,
+                "silent_calls": 15,
+                "voicemail_calls": 5,
+                "engaged_calls": 20,
+                "lt10s_calls": 15,
+                "agreed": 5,
+                "cbo_triggered": 5,
+                "booked": 4,
+                "cbo_perm_fail": 1,
+                "gpp_missing_circle": 10,
+                "crm_400_fail": 30,
+                "uniq_tool_total": 200,
+                "uniq_tool_failed": 41,
+                "perf_well_human": 27,
+                "hard_halluc": 0,
+                "halluc_links": 0,
+                "wa_overpromises": 0,
+                "stt_errors": 0,
+                "llm_timeouts": 0,
+                "disp_errors": 0,
+                "p50_llm_ms": 1800.0,
+                "p95_llm_ms": 2400.0,
+                "p50_ttft_ms": 1300.0,
+                "p50_stt_ms": 220.0,
+                "p95_stt_ms": 400.0,
+                "p50_tts_ttfb_ms": 135.0,
+                "p50_v2v_ms": 2100.0,
+                "p95_v2v_ms": 3400.0,
+                "cost_usd": 2.5,
+                "sample_traces": {},
+            }
+            circles = [
+                {
+                    "circle": "HP",
+                    "all_connected": 50,
+                    "human_spoken": 30,
+                    "agreed": 5,
+                    "cbo_triggered": 5,
+                    "booked": 4,
+                    "cbo_perm_fail": 1,
+                    "gpp_missing_circle": 10,
+                    "crm_400_fail": 30,
+                    "uniq_tool_total": 200,
+                    "uniq_tool_failed": 41,
+                    "perf_well_human": 27,
+                    "hard_halluc": 0,
+                }
+            ]
+            models = [
+                {
+                    "model_family": "GPT-4.1 (gpt-4.1-wifi-bot)",
+                    "all_connected": 50,
+                    "human_spoken": 30,
+                    "agreed": 5,
+                    "cbo_triggered": 5,
+                    "booked": 4,
+                    "cbo_perm_fail": 1,
+                    "crm_400_fail": 30,
+                    "uniq_tool_total": 200,
+                    "uniq_tool_failed": 41,
+                    "stt_errors": 0,
+                    "llm_timeouts": 0,
+                    "p50_llm_ms": 1800.0,
+                    "p95_llm_ms": 2400.0,
+                }
+            ]
+            store.upsert_hour(summary, circles, models)
+            tech = get_tech_alert_metrics(store, summary, circles, models)
+            self.assertEqual(tech["day_disposition_400_count"], 30)
+            self.assertEqual(tech["day_disposition_400_pct"], 60.0)
+            self.assertEqual(tech["day_missing_circle_id_count"], 10)
+            self.assertEqual(tech["per_circle"]["HP"]["disposition_400_pct"], 60.0)
+            self.assertGreaterEqual(len(tech["evaluated_alerts"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

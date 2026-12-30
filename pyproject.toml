@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voice-bot-langfuse-insights"
+version = "0.1.0"
+description = "Read outbound Wi-Fi lead qualification voice bot logs from Langfuse and generate leadership-ready call insights & presentations."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.1",
+    "rich>=13.7.0",
+    "python-pptx>=1.0.0",
+]
+
+[project.scripts]
+voice-insights = "voice_insights.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
