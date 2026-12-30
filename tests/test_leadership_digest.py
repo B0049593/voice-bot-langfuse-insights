@@ -343,7 +343,7 @@ class TestLeadershipDigest(unittest.TestCase):
         self.assertIn("5 paid (-1 vs Y) | 5.3% of bk", text)
         self.assertIn("Paid ........    5 (-1)", text)
         self.assertIn("Paid/Booked:    5.3% (-5.6pp)", text)
-        self.assertIsNotNone(re.search(r"Paid\s+3\s+2", text))
+        self.assertIsNone(re.search(r"Paid\s+3\s+2", text))
         self.assertIsNotNone(re.search(r"Circle\s+Call\s+Bk\s+Pd\s+C%\s+vs Y", text))
         self.assertIsNotNone(re.search(r"TOTAL\s+1850\s+94\s+5\s+9\.3", text))
         for ln in text.splitlines():

@@ -973,35 +973,9 @@ def format_hourly_digest(
             )
         )
 
-    # Attribute today's TaskManager paid orders to GPT-4.1 vs Gemini via SQLite lead_models mapping
-    gpt_paid: int | None = None
-    gem_paid: int | None = None
-    if payments is not None:
-        lookup_keys: list[str] = []
-        for _circ, oid, lid, tid in payments.today_rows:
-            for k in (oid, lid, tid):
-                if k:
-                    lookup_keys.append(k)
-        lm_map = store.get_lead_models(lookup_keys)
-        has_missing = any(
-            not (lm_map.get(oid) or lm_map.get(lid) or lm_map.get(tid))
-            for _circ, oid, lid, tid in payments.today_rows
-        )
-        if has_missing and env_file.exists():
-            _backfill_lead_models_from_langfuse(store, dt, window_end_hour, env_file)
-            lm_map = store.get_lead_models(lookup_keys)
-        gpt_paid = 0
-        gem_paid = 0
-        for _circ, oid, lid, tid in payments.today_rows:
-            m = lm_map.get(oid) or lm_map.get(lid) or lm_map.get(tid)
-            if m == "Gemini":
-                gem_paid += 1
-            elif m == "GPT-4.1":
-                gpt_paid += 1
-
     # Extract GPT-4.1 and Gemini cumulative stats (using median/P50 LLM reply time in seconds)
-    gpt_stats = ModelStats("GPT-4.1", 0, 0, 0, None, paid=gpt_paid)
-    gem_stats = ModelStats("Gemini", 0, 0, 0, None, paid=gem_paid)
+    gpt_stats = ModelStats("GPT-4.1", 0, 0, 0, None)
+    gem_stats = ModelStats("Gemini", 0, 0, 0, None)
     for m in cum_models:
         rep_sec = round(float(m["p50_llm_ms"]) / 1000.0, 1) if m.get("p50_llm_ms") else None
         is_gem = "Gemini" in m["model_family"]
@@ -1011,7 +985,6 @@ def format_hourly_digest(
             spoke=int(m["human_spoken"]),
             bookings=int(m["booked"]),
             reply_sec=rep_sec,
-            paid=gem_paid if is_gem else gpt_paid,
         )
         if is_gem:
             gem_stats = st

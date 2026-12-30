@@ -495,17 +495,9 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         f"{'':<14s}{'GPT-4.1':>8s}  {'Gemini':>7s}",
         f"{'Calls':<14s}{data.gpt.calls:>8d}  {data.gemini.calls:>7d}",
         f"{'Bookings':<14s}{data.gpt.bookings:>8d}  {data.gemini.bookings:>7d}",
+        f"{'Conversion':<14s}{gpt_conv:>7.1f}%  {gem_conv:>6.1f}%",
+        f"{'Avg reply':<14s}{lat_gpt_str:>8s}  {lat_gem_str:>7s}",
     ]
-    if has_paid and (data.gpt.paid is not None or data.gemini.paid is not None):
-        gp = int(data.gpt.paid or 0)
-        mp = int(data.gemini.paid or 0)
-        model_lines.append(f"{'Paid':<14s}{gp:>8d}  {mp:>7d}")
-    model_lines.extend(
-        [
-            f"{'Conversion':<14s}{gpt_conv:>7.1f}%  {gem_conv:>6.1f}%",
-            f"{'Avg reply':<14s}{lat_gpt_str:>8s}  {lat_gem_str:>7s}",
-        ]
-    )
     if better_model_flag:
         model_lines.append(f"Winner: {better_model_flag}")
 
