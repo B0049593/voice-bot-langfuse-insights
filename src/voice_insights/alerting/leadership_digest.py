@@ -54,6 +54,7 @@ class CircleRow:
     calls: int
     spoke: int
     bookings: int
+    paid: int | None = None
     y_spoke: int | None = None
     y_bookings: int | None = None
     # Optional explicit overrides (e.g. for sample dry-runs where only conv%/deltaPP are provided)
@@ -95,6 +96,9 @@ class LeadershipDigestData:
     y_agreed: int | None = None
     y_bookings: int | None = None
     y_drop10s_count: int | None = None
+    # Optional TaskManager payment counts (day-to-date & yesterday same window)
+    paid: int | None = None
+    y_paid: int | None = None
     # Optional explicit overrides for percentage inputs (used when raw counts aren't provided)
     y_conv_spoke_override: float | None = None
     drop10s_pct_override: float | None = None
@@ -232,6 +236,7 @@ def _circle_metrics(c: CircleRow) -> dict[str, Any]:
         "calls": c.calls,
         "spoke": c.spoke,
         "bookings": c.bookings,
+        "paid": c.paid,
         "conv": conv,
         "delta_pp": delta_pp,
     }
@@ -390,12 +395,27 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         )
 
     sorted_circs = sort_circles(data.circles)
-    # Fixed 34-char width so every Circle row stays on 1 line on iPhone Telegram (<pre> viewport ~36 chars)
-    circle_rows_lines = [
-        f"{c['label']:<12s} {c['calls']:>4d} {c['bookings']:>3d} {c['conv']:>5.1f} {format_arrow_delta(c['delta_pp']):>6s}"
-        for c in sorted_circs
-    ]
-    total_arrow_str = format_arrow_delta(conv_spoke_delta_pp)
+    has_paid = data.paid is not None
+    # Fixed <=35-char width so every Circle row stays on 1 line on iPhone Telegram (<pre> viewport ~36 chars)
+    if has_paid:
+        def _fit11(label: str) -> str:
+            if len(label) <= 11:
+                return label
+            return (label[:-1][:10] + "*") if label.endswith("*") else label[:11]
+
+        circle_header = f"{'Circle':<11s} {'Call':>4s} {'Bk':>3s} {'Pd':>2s} {'C%':>4s} {'vs Y':>6s}"
+        circle_rows_lines = [
+            f"{_fit11(c['label']):<11s} {c['calls']:>4d} {c['bookings']:>3d} {int(c['paid'] or 0):>2d} {c['conv']:>4.1f} {format_arrow_delta(c['delta_pp']):>6s}"
+            for c in sorted_circs
+        ]
+        circle_total_line = f"{'TOTAL':<11s} {data.answered:>4d} {data.bookings:>3d} {int(data.paid or 0):>2d} {conv_spoke:>4.1f} {format_arrow_delta(conv_spoke_delta_pp):>6s}"
+    else:
+        circle_header = f"{'Circle':<12s} {'Call':>4s} {'Bk':>3s} {'Conv%':>5s} {'vs Y':>6s}"
+        circle_rows_lines = [
+            f"{c['label']:<12s} {c['calls']:>4d} {c['bookings']:>3d} {c['conv']:>5.1f} {format_arrow_delta(c['delta_pp']):>6s}"
+            for c in sorted_circs
+        ]
+        circle_total_line = f"{'TOTAL':<12s} {data.answered:>4d} {data.bookings:>3d} {conv_spoke:>5.1f} {format_arrow_delta(conv_spoke_delta_pp):>6s}"
     circle_insight_lines = build_circle_insights(sorted_circs, data.bookings)
 
     # Model section (Step 5) — median (P50) latency statistic used consistently everywhere
@@ -436,6 +456,28 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
     bookings_y_pct = format_pct_change(data.bookings, data.y_bookings, vs_label="vs yesterday")
     conv_delta_pct = format_pp_delta(conv_spoke_delta_pp, unit="%")
 
+    paid_in_one_line: list[str] = []
+    paid_funnel_line: list[str] = []
+    paid_rate_line: list[str] = []
+    if has_paid:
+        paid_val = int(data.paid or 0)
+        paid_of_bk_pct = safe_pct(paid_val, data.bookings)
+        y_paid_of_bk_pct = (
+            safe_pct(data.y_paid, data.y_bookings)
+            if (data.y_paid is not None and data.y_bookings is not None and data.y_bookings > 0)
+            else None
+        )
+        paid_of_bk_delta_pp = (paid_of_bk_pct - y_paid_of_bk_pct) if y_paid_of_bk_pct is not None else None
+        paid_in_one_line = [
+            f"{paid_val} paid {format_count_delta(paid_val, data.y_paid, 'vs Y')} | {paid_of_bk_pct:.1f}% of bk"
+        ]
+        paid_funnel_line = [
+            f"Paid ........ {paid_val:>4d} {format_count_delta(paid_val, data.y_paid)}"
+        ]
+        paid_rate_line = [
+            f"Paid/Booked:   {paid_of_bk_pct:>4.1f}% {format_pp_delta(paid_of_bk_delta_pp)}"
+        ]
+
     model_lines = [
         f"{'':<14s}{'GPT-4.1':>8s}  {'Gemini':>7s}",
         f"{'Calls':<14s}{data.gpt.calls:>8d}  {data.gemini.calls:>7d}",
@@ -455,6 +497,7 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         "",
         "🧭 IN ONE LINE",
         f"{data.bookings} bookings {bookings_y_pct}",
+        *paid_in_one_line,
         f"Conversion {trend_word}: {conv_spoke:.1f}% {conv_delta_pct}",
         f"{link_fail_icon} Link failed: {link_fail_count} of {data.agreed} ({link_fail_pct:.0f}%)",
         f"   Impact: {link_fail_count} bookings lost today",
@@ -469,16 +512,18 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         f" └ Voicemail  {data.voicemail:>4d} {format_count_delta(data.voicemail, data.y_voicemail)}",
         f"Agreed ...... {data.agreed:>4d} {format_count_delta(data.agreed, data.y_agreed)}",
         f"Bookings .... {data.bookings:>4d} {format_count_delta(data.bookings, data.y_bookings)}",
+        *paid_funnel_line,
         "",
         f"Conv (spoke):  {conv_spoke:>4.1f}% {format_pp_delta(conv_spoke_delta_pp)}",
         f"Conv (all):    {conv_all:>4.1f}% {format_pp_delta(conv_all_delta_pp)}",
+        *paid_rate_line,
         f"Drop <10 sec:  {drop10s_pct:>4.1f}% {format_pp_delta(drop10s_delta_pp)}",
         "",
         "━━━━━━━━━━━━━━━━━━━━",
         "🗺️ CIRCLE VIEW (Conv% = Bk÷Spoke)",
-        f"{'Circle':<12s} {'Call':>4s} {'Bk':>3s} {'Conv%':>5s} {'vs Y':>6s}",
+        circle_header,
         *circle_rows_lines,
-        f"{'TOTAL':<12s} {data.answered:>4d} {data.bookings:>3d} {conv_spoke:>5.1f} {total_arrow_str:>6s}",
+        circle_total_line,
         f"* Low vol (<{LOW_VOLUME_THRESHOLD} spoke)",
         *circle_insight_lines,
         "",

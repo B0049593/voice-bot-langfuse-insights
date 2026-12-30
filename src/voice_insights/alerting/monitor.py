@@ -31,6 +31,7 @@ from .leadership_digest import (
     ModelStats,
     render_leadership_digest,
 )
+from .payments import fetch_taskmanager_payments
 from .store import MetricsStore
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -840,6 +841,29 @@ def format_hourly_digest(
 
     has_yesterday = int(cum_prev["all_connected"]) > 0
 
+    now_ist = datetime.now(IST)
+    win_start_dt = datetime.strptime(dt, "%Y-%m-%d").replace(hour=hr, tzinfo=IST)
+    win_end_dt = win_start_dt + timedelta(hours=1)
+    is_mid_hour = (not is_eod) and (win_start_dt <= now_ist < win_end_dt)
+
+    if is_mid_hour:
+        window_end_hour = now_ist.hour
+        window_end_minute = now_ist.minute
+        next_update_hour = hr + 1
+    else:
+        window_end_hour = hr + 1
+        window_end_minute = 0
+        next_update_hour = ACTIVE_START_HOUR_IST if is_eod or window_end_hour >= 21 else window_end_hour + 1
+
+    # Fetch TaskManager PROD payment counts using exact user SQL (gracefully returns None if unconfigured)
+    env_file = Path(__file__).resolve().parents[3] / ".env"
+    payments = fetch_taskmanager_payments(
+        report_date=dt,
+        window_end_hour=window_end_hour,
+        window_end_minute=window_end_minute,
+        env_file=env_file if env_file.exists() else None,
+    )
+
     circle_rows: list[CircleRow] = []
     for code, c in cum_circ_today.items():
         if code == "UNKNOWN":
@@ -851,6 +875,7 @@ def format_hourly_digest(
                 calls=int(c["all_connected"]),
                 spoke=int(c["human_spoken"]),
                 bookings=int(c["booked"]),
+                paid=payments.today_by_circle.get(code, 0) if payments is not None else None,
                 y_spoke=int(p["human_spoken"]) if p and int(p["human_spoken"]) > 0 else None,
                 y_bookings=int(p["booked"]) if p and int(p["human_spoken"]) > 0 else None,
             )
@@ -877,20 +902,6 @@ def format_hourly_digest(
     raw_last_lat_ms = summary.get("p50_v2v_ms") or summary.get("p50_llm_ms")
     last_hr_latency_sec = round(float(raw_last_lat_ms) / 1000.0, 1) if raw_last_lat_ms else None
 
-    now_ist = datetime.now(IST)
-    win_start_dt = datetime.strptime(dt, "%Y-%m-%d").replace(hour=hr, tzinfo=IST)
-    win_end_dt = win_start_dt + timedelta(hours=1)
-    is_mid_hour = (not is_eod) and (win_start_dt <= now_ist < win_end_dt)
-
-    if is_mid_hour:
-        window_end_hour = now_ist.hour
-        window_end_minute = now_ist.minute
-        next_update_hour = hr + 1
-    else:
-        window_end_hour = hr + 1
-        window_end_minute = 0
-        next_update_hour = ACTIVE_START_HOUR_IST if is_eod or window_end_hour >= 21 else window_end_hour + 1
-
     digest_data = LeadershipDigestData(
         report_date=dt,
         window_end_hour=window_end_hour,
@@ -913,6 +924,8 @@ def format_hourly_digest(
         y_agreed=int(cum_prev["agreed"]) if has_yesterday else None,
         y_bookings=int(cum_prev["booked"]) if has_yesterday else None,
         y_drop10s_count=int(cum_prev["lt10s_calls"]) if has_yesterday else None,
+        paid=payments.today_total if payments is not None else None,
+        y_paid=payments.yesterday_total if payments is not None else None,
         circles=circle_rows,
         gpt=gpt_stats,
         gemini=gem_stats,

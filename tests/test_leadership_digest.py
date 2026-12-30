@@ -302,6 +302,53 @@ class TestLeadershipDigest(unittest.TestCase):
             self.assertEqual(tech["per_circle"]["HP"]["disposition_400_pct"], 60.0)
             self.assertGreaterEqual(len(tech["evaluated_alerts"]), 2)
 
+    def test_payments_rendering_and_mobile_width(self) -> None:
+        data = LeadershipDigestData(
+            report_date="2026-12-30",
+            window_end_hour=14,
+            answered=1850,
+            spoke=1010,
+            silent=640,
+            voicemail=200,
+            agreed=104,
+            bookings=94,
+            drop10s_count=650,
+            bot_accurate_count=880,
+            hallucinations=3,
+            false_link_claims=1,
+            y_answered=900,
+            y_spoke=500,
+            y_silent=300,
+            y_voicemail=100,
+            y_agreed=65,
+            y_bookings=55,
+            y_drop10s_count=320,
+            paid=5,
+            y_paid=6,
+            circles=[
+                CircleRow("UPE", calls=600, spoke=320, bookings=40, paid=1, y_spoke=180, y_bookings=24),
+                CircleRow("BHJ", calls=300, spoke=160, bookings=18, paid=1, y_spoke=100, y_bookings=10),
+                CircleRow("PB", calls=140, spoke=70, bookings=8, paid=2, y_spoke=50, y_bookings=4),
+                CircleRow("HP", calls=220, spoke=110, bookings=10, paid=1, y_spoke=60, y_bookings=3),
+            ],
+            gpt=ModelStats("GPT-4.1", 1100, 600, 36, 1.8),
+            gemini=ModelStats("Gemini", 750, 410, 58, 1.7),
+            last_hr_latency_sec=1.9,
+            speech_drops=1,
+            timeouts=2,
+        )
+        rendered = render_leadership_digest(data)
+        text = _unwrap_pre(rendered)
+        self.assertIn("5 paid (-1 vs Y) | 5.3% of bk", text)
+        self.assertIn("Paid ........    5 (-1)", text)
+        self.assertIn("Paid/Booked:    5.3% (-5.6pp)", text)
+        self.assertIsNotNone(re.search(r"Circle\s+Call\s+Bk\s+Pd\s+C%\s+vs Y", text))
+        self.assertIsNotNone(re.search(r"TOTAL\s+1850\s+94\s+5\s+9\.3", text))
+        for ln in text.splitlines():
+            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Paid", "Conv (", "Drop ", "Circle ", "UP East", "Bihar", "Punjab", "Himachal", "TOTAL", "Calls ", "Conversion ", "Avg reply ")):
+                self.assertLessEqual(len(ln), 35, f"Line exceeds 35-char mobile width ({len(ln)}): {ln!r}")
+        self.assertLess(len(rendered), 4096)
+
 
 if __name__ == "__main__":
     unittest.main()
