@@ -610,8 +610,9 @@ def classify_outcome(
 def main() -> int:
     global WIN_START_UTC, WIN_END_UTC
     parser = argparse.ArgumentParser(description="Analyze extracted Langfuse v4 call logs for an IST window.")
-    parser.add_argument("--data-dir", default="/Users/B0049593/voice-bot-langfuse-insights/data/2026-12-29_0900-1100")
-    parser.add_argument("--out-dir", default="/Users/B0049593/voice-bot-langfuse-insights/reports/2026-12-29_0900-1100")
+    repo_root = Path(__file__).resolve().parents[1]
+    parser.add_argument("--data-dir", default=str(repo_root / "data/2026-12-29_0900-1100"))
+    parser.add_argument("--out-dir", default=str(repo_root / "reports/2026-12-29_0900-1100"))
     parser.add_argument("--date", default="2026-12-29")
     parser.add_argument("--start-hour-ist", type=int, default=9)
     parser.add_argument("--end-hour-ist", type=int, default=11)

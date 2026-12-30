@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-ROOT = Path("/Users/B0049593/voice-bot-langfuse-insights")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from voice_insights.alerting.store import MetricsStore

@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/B0049593/voice-bot-langfuse-insights")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from voice_insights.alerting.telegram import TelegramClient, TelegramConfig
@@ -23,7 +23,7 @@ def main() -> int:
         cfg = TelegramConfig.from_env(ENV_FILE, require_chat_id=False)
     except ValueError as exc:
         print(f"[CONFIG ERROR] {exc}")
-        print("Add TELEGRAM_BOT_TOKEN=<your_token> to /Users/B0049593/voice-bot-langfuse-insights/.env and re-run.")
+        print(f"Add TELEGRAM_BOT_TOKEN=<your_token> to {ENV_FILE} and re-run.")
         return 1
 
     tg = TelegramClient(cfg)
