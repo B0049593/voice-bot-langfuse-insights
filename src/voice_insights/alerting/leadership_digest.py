@@ -32,6 +32,7 @@ CONV_TREND_THRESHOLD_PP: float = 1.0    # "up" if >= +1.0pp, "down" if <= -1.0pp
 CIRCLE_INSIGHT_MIN_DELTA_PP: float = 2.0
 
 ACTIVE_START_HOUR_IST: int = 9
+FIRST_DIGEST_HOUR_IST: int = 10
 MAX_TELEGRAM_CHARS: int = 4096
 
 CIRCLE_DISPLAY_NAMES: dict[str, str] = {
@@ -116,6 +117,7 @@ class LeadershipDigestData:
     window_end_minute: int = 0    # Non-zero for mid-hour manual runs (e.g. 10:54 IST)
     next_update_hour: int | None = None
     next_update_minute: int = 5
+    next_update_is_next_day: bool | None = None
 
 
 def safe_pct(num: float, den: float) -> float:
@@ -317,8 +319,23 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
     report_date_str = dt_obj.strftime("%d-%b-%Y")
     yesterday_date_str = y_dt_obj.strftime("%d-%b")
     window_end_str = f"{data.window_end_hour % 24:02d}:{data.window_end_minute:02d}"
-    next_hr = data.next_update_hour if data.next_update_hour is not None else ((data.window_end_hour + 1) % 24)
-    next_update_str = f"{next_hr:02d}:{data.next_update_minute:02d}"
+    if data.next_update_hour is not None:
+        next_hr = data.next_update_hour
+    elif data.window_end_hour >= 21:
+        next_hr = FIRST_DIGEST_HOUR_IST
+    else:
+        next_hr = (data.window_end_hour + 1) % 24
+
+    next_update_is_next_day = (
+        data.next_update_is_next_day
+        if data.next_update_is_next_day is not None
+        else (data.window_end_hour >= 21 or next_hr < data.window_end_hour)
+    )
+    if next_update_is_next_day:
+        next_date_str = (dt_obj + timedelta(days=1)).strftime("%d-%b-%Y")
+        next_update_str = f"{next_date_str} {next_hr:02d}:{data.next_update_minute:02d}"
+    else:
+        next_update_str = f"{next_hr:02d}:{data.next_update_minute:02d}"
 
     hours_elapsed = (
         data.hours_elapsed

@@ -153,6 +153,10 @@ def main() -> int:
     had_error = False
     for kind, msg, silent in messages_to_send:
         chat_ids = tg_cfg.alerts_chat_ids if kind == "alert" else tg_cfg.digest_chat_ids
+        if not chat_ids:
+            env_key = "TELEGRAM_ALERTS_CHAT_ID" if kind == "alert" else "TELEGRAM_CHAT_ID"
+            print(f"[SKIP] Telegram {kind} not sent — {env_key} has no selected chat IDs.")
+            continue
         sent_any = False
         for chat_id in chat_ids:
             try:

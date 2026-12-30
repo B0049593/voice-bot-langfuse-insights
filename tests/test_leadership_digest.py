@@ -364,7 +364,7 @@ class TestLeadershipDigest(unittest.TestCase):
             env_path = Path(td) / ".env"
             env_path.write_text(
                 "TELEGRAM_BOT_TOKEN=123:abc\n"
-                "TELEGRAM_CHAT_ID=673911186,-5474169548\n"
+                "TELEGRAM_CHAT_ID=673911186,-5474169548,-5436270014\n"
                 "TELEGRAM_ALERTS_CHAT_ID=\n",
                 encoding="utf-8",
             )
@@ -373,10 +373,140 @@ class TestLeadershipDigest(unittest.TestCase):
 
             with patch.dict(os.environ, {}, clear=True):
                 cfg = TelegramConfig.from_env(env_path, require_chat_id=True)
-                self.assertEqual(cfg.digest_chat_ids, ["673911186", "-5474169548"])
-                self.assertEqual(cfg.alerts_chat_ids, ["673911186", "-5474169548"])
+                self.assertEqual(cfg.digest_chat_ids, ["673911186", "-5474169548", "-5436270014"])
+                # Blank TELEGRAM_ALERTS_CHAT_ID must NOT fall back to all digest groups
+                self.assertEqual(cfg.alerts_chat_ids, [])
                 self.assertEqual(cfg.digest_chat_id, "673911186")
+                self.assertEqual(cfg.alerts_chat_id, "")
+
+            env_path.write_text(
+                "TELEGRAM_BOT_TOKEN=123:abc\n"
+                "TELEGRAM_CHAT_ID=673911186,-5474169548,-5436270014\n"
+                "TELEGRAM_ALERTS_CHAT_ID=673911186,-5474169548\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                cfg = TelegramConfig.from_env(env_path, require_chat_id=True)
+                self.assertEqual(cfg.digest_chat_ids, ["673911186", "-5474169548", "-5436270014"])
+                self.assertEqual(cfg.alerts_chat_ids, ["673911186", "-5474169548"])
                 self.assertEqual(cfg.alerts_chat_id, "673911186")
+
+    def test_fetch_taskmanager_payments_retries_and_aggregates(self) -> None:
+        import os
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from voice_insights.alerting.payments import fetch_taskmanager_payments
+
+        executed: list[tuple[str, tuple]] = []
+        attempts = {"n": 0}
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, sql, params=None):
+                executed.append((sql, params))
+                if "WITH th AS" in sql:
+                    attempts["n"] += 1
+                    if attempts["n"] == 1:
+                        raise RuntimeError("canceling statement due to statement timeout")
+
+            def fetchall(self):
+                return [
+                    ("UPE", 2, 4),
+                    ("DEL", 0, 2),
+                    ("PB", 1, 0),
+                    (None, 1, 0),
+                ]
+
+        class FakeConn:
+            def set_session(self, readonly=False, autocommit=False):
+                assert readonly is True and autocommit is True
+
+            def set_client_encoding(self, enc):
+                assert enc == "UTF8"
+
+            def cursor(self):
+                return FakeCursor()
+
+            def close(self):
+                pass
+
+        fake_psycopg2 = SimpleNamespace(connect=lambda **kwargs: FakeConn())
+        env = {
+            "TASKMANAGER_DB_HOST": "10.0.0.1",
+            "TASKMANAGER_DB_NAME": "task_manager_service",
+            "TASKMANAGER_DB_USER": "reader",
+            "TASKMANAGER_DB_PASSWORD": "secret",
+            "TASKMANAGER_DB_STATEMENT_TIMEOUT_SEC": "90",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.dict(sys.modules, {"psycopg2": fake_psycopg2}),
+            patch("voice_insights.alerting.payments.time.sleep") as mock_sleep,
+        ):
+            stats = fetch_taskmanager_payments("2026-12-30", 17)
+
+        self.assertIsNotNone(stats)
+        assert stats is not None
+        self.assertEqual(attempts["n"], 2)
+        mock_sleep.assert_called_once()
+        self.assertEqual(stats.today_total, 4)
+        self.assertEqual(stats.yesterday_total, 6)
+        self.assertEqual(stats.today_by_circle, {"UPE": 2, "PB": 1, "UNKNOWN": 1})
+        self.assertEqual(stats.yesterday_by_circle, {"UPE": 4, "DEL": 2})
+        timeout_calls = [p for sql, p in executed if "statement_timeout" in sql]
+        self.assertEqual(timeout_calls, [("90s",), ("90s",)])
+
+    def test_next_update_shows_next_day_date_on_last_message(self) -> None:
+        base_kwargs = dict(
+            report_date="2026-12-30",
+            answered=100,
+            spoke=60,
+            silent=30,
+            voicemail=10,
+            agreed=10,
+            bookings=9,
+            drop10s_count=20,
+            bot_accurate_count=55,
+            hallucinations=0,
+            false_link_claims=0,
+        )
+        # Regular daytime message -> time only
+        day_text = _unwrap_pre(
+            render_leadership_digest(
+                LeadershipDigestData(window_end_hour=17, next_update_hour=18, **base_kwargs)
+            )
+        )
+        self.assertIn("Next update: 18:05 IST", day_text)
+        self.assertNotIn("31-Dec-2026", day_text)
+
+        # Last message of the day (21:05 IST, Till 21:00 IST) -> date + time of next day (10:05 IST)
+        eod_text = _unwrap_pre(
+            render_leadership_digest(
+                LeadershipDigestData(
+                    window_end_hour=21,
+                    next_update_hour=10,
+                    next_update_is_next_day=True,
+                    **base_kwargs,
+                )
+            )
+        )
+        self.assertIn("Next update: 31-Dec-2026 10:05 IST", eod_text)
+        for ln in eod_text.splitlines():
+            if ln.startswith("Next update:"):
+                self.assertLessEqual(len(ln), 35, f"Next update line too wide ({len(ln)}): {ln!r}")
+
+        # Auto-detect next day even when next_update_is_next_day is omitted at window_end_hour=21
+        auto_text = _unwrap_pre(
+            render_leadership_digest(LeadershipDigestData(window_end_hour=21, **base_kwargs))
+        )
+        self.assertIn("Next update: 31-Dec-2026 10:05 IST", auto_text)
 
 
 if __name__ == "__main__":

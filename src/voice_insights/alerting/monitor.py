@@ -24,6 +24,7 @@ from .leadership_digest import (
     ACTIVE_START_HOUR_IST,
     AUDIO_ALERT_PCT,
     CIRCLE_DISPLAY_NAMES,
+    FIRST_DIGEST_HOUR_IST,
     LATENCY_TARGET,
     LOW_VOLUME_THRESHOLD,
     CircleRow,
@@ -941,11 +942,13 @@ def format_hourly_digest(
     if is_mid_hour:
         window_end_hour = now_ist.hour
         window_end_minute = now_ist.minute
+        next_update_is_next_day = False
         next_update_hour = hr + 1
     else:
         window_end_hour = hr + 1
         window_end_minute = 0
-        next_update_hour = ACTIVE_START_HOUR_IST if is_eod or window_end_hour >= 21 else window_end_hour + 1
+        next_update_is_next_day = is_eod or window_end_hour >= 21
+        next_update_hour = FIRST_DIGEST_HOUR_IST if next_update_is_next_day else window_end_hour + 1
 
     # Fetch TaskManager PROD payment counts using exact user SQL (gracefully returns None if unconfigured)
     env_file = Path(__file__).resolve().parents[3] / ".env"
@@ -1028,5 +1031,6 @@ def format_hourly_digest(
         hours_elapsed=max(1, window_end_hour - ACTIVE_START_HOUR_IST),
         next_update_hour=next_update_hour,
         next_update_minute=5,
+        next_update_is_next_day=next_update_is_next_day,
     )
     return render_leadership_digest(digest_data)

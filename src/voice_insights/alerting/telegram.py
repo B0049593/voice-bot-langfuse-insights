@@ -50,8 +50,6 @@ class TelegramConfig:
             self.digest_chat_ids = _parse_chat_ids(self.digest_chat_id)
         if not self.alerts_chat_ids and self.alerts_chat_id:
             self.alerts_chat_ids = _parse_chat_ids(self.alerts_chat_id)
-        if not self.alerts_chat_ids and self.digest_chat_ids:
-            self.alerts_chat_ids = list(self.digest_chat_ids)
         if self.digest_chat_ids:
             self.digest_chat_id = self.digest_chat_ids[0]
         if self.alerts_chat_ids:
@@ -66,7 +64,8 @@ class TelegramConfig:
 
         token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         digest_ids = _parse_chat_ids(os.getenv("TELEGRAM_CHAT_ID", ""))
-        alerts_ids = _parse_chat_ids(os.getenv("TELEGRAM_ALERTS_CHAT_ID", "")) or list(digest_ids)
+        # P0 alerts are strictly opt-in: never fall back to all digest groups in TELEGRAM_CHAT_ID
+        alerts_ids = _parse_chat_ids(os.getenv("TELEGRAM_ALERTS_CHAT_ID", ""))
 
         if not token:
             raise ValueError("Missing TELEGRAM_BOT_TOKEN in .env")
