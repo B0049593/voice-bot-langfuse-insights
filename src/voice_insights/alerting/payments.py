@@ -31,7 +31,29 @@ class PaymentStats:
     today_by_circle: dict[str, int]
     yesterday_total: int
     yesterday_by_circle: dict[str, int]
+    today_rows: list[tuple[str, str, str, str]]  # (circle, order_id, lead_id, txn_id)
 
+
+_PAYMENT_ROWS_SQL = """
+SELECT DISTINCT
+    circle,
+    order_id,
+    lead_id,
+    txn_id
+FROM task
+WHERE organisation_process_path = 'AIRTEL.HOMES.ACQUISITION'
+  AND modified_date >= %s::timestamp
+  AND created_date >= %s::timestamp
+  AND txn_id IN (
+      SELECT DISTINCT txn_id
+      FROM task_history
+      WHERE organisation_process_path = 'AIRTEL.HOMES.ACQUISITION'
+        AND modified_date >= %s::timestamp
+        AND modified_date < %s::timestamp
+        AND status = 'PAYMENT_SUCCESS'
+        AND pending_with_role = 'Bot'
+  );
+"""
 
 _PAYMENT_COUNT_SQL = """
 SELECT
@@ -110,17 +132,30 @@ def fetch_taskmanager_payments(
         with conn.cursor() as cur:
             cur.execute("SET statement_timeout = '25s';")
 
-            cur.execute(_PAYMENT_COUNT_SQL, (t_start, t_created, t_start, t_end))
-            today_by_circle = {str(c or "UNKNOWN"): int(n) for c, n in cur.fetchall()}
+            cur.execute(_PAYMENT_ROWS_SQL, (t_start, t_created, t_start, t_end))
+            raw_today = cur.fetchall()
+            # Deduplicate by txn_id so totals match COUNT(DISTINCT txn_id) exactly
+            seen_txns: set[str] = set()
+            today_rows: list[tuple[str, str, str, str]] = []
+            today_by_circle: dict[str, int] = {}
+            for circ, oid, lid, tid in raw_today:
+                tid_s = str(tid or "")
+                if tid_s in seen_txns:
+                    continue
+                seen_txns.add(tid_s)
+                c_s = str(circ or "UNKNOWN")
+                today_rows.append((c_s, str(oid or ""), str(lid or ""), tid_s))
+                today_by_circle[c_s] = today_by_circle.get(c_s, 0) + 1
 
             cur.execute(_PAYMENT_COUNT_SQL, (y_start, y_created, y_start, y_end))
             y_by_circle = {str(c or "UNKNOWN"): int(n) for c, n in cur.fetchall()}
 
         return PaymentStats(
-            today_total=sum(today_by_circle.values()),
+            today_total=len(today_rows),
             today_by_circle=today_by_circle,
             yesterday_total=sum(y_by_circle.values()),
             yesterday_by_circle=y_by_circle,
+            today_rows=today_rows,
         )
     except Exception as exc:
         logger.warning("TaskManager payment query failed (%s); continuing digest without payment counts.", exc)

@@ -117,6 +117,13 @@ class MetricsStore:
 
                 CREATE INDEX IF NOT EXISTS idx_alert_key_time
                     ON alert_log (alert_key, sent_at_ist);
+
+                CREATE TABLE IF NOT EXISTS lead_models (
+                    lead_key TEXT PRIMARY KEY,
+                    model_family TEXT NOT NULL,
+                    date_ist TEXT NOT NULL,
+                    updated_at_ist TEXT NOT NULL
+                );
                 """
             )
 
@@ -225,6 +232,54 @@ class MetricsStore:
                     """,
                     {"date_ist": dt, "hour_ist": hr, **m},
                 )
+
+            lead_models = summary.get("lead_models") or {}
+            if lead_models:
+                conn.executemany(
+                    """
+                    INSERT INTO lead_models (lead_key, model_family, date_ist, updated_at_ist)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(lead_key) DO UPDATE SET
+                        model_family=excluded.model_family,
+                        date_ist=excluded.date_ist,
+                        updated_at_ist=excluded.updated_at_ist
+                    """,
+                    [(str(k), str(v), dt, now_ist) for k, v in lead_models.items() if k],
+                )
+
+    def upsert_lead_models(self, mapping: dict[str, str], date_ist: str) -> None:
+        if not mapping:
+            return
+        now_ist = datetime.now(IST).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO lead_models (lead_key, model_family, date_ist, updated_at_ist)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(lead_key) DO UPDATE SET
+                    model_family=excluded.model_family,
+                    date_ist=excluded.date_ist,
+                    updated_at_ist=excluded.updated_at_ist
+                """,
+                [(str(k), str(v), date_ist, now_ist) for k, v in mapping.items() if k],
+            )
+
+    def get_lead_models(self, keys: list[str]) -> dict[str, str]:
+        clean = sorted({str(k).strip() for k in keys if k and str(k).strip()})
+        if not clean:
+            return {}
+        out: dict[str, str] = {}
+        with self._connect() as conn:
+            for i in range(0, len(clean), 400):
+                chunk = clean[i : i + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT lead_key, model_family FROM lead_models WHERE lead_key IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    out[str(r["lead_key"])] = str(r["model_family"])
+        return out
 
     def get_hour_summary(self, date_ist: str, hour_ist: int) -> dict[str, Any] | None:
         with self._connect() as conn:

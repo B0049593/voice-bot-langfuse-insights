@@ -347,6 +347,15 @@ def analyze_window(
                         stt_ms.append(float(lat["stt_ms"]))
 
         model_family = live_models.most_common(1)[0][0] if live_models else "GPT-4.1 (gpt-4.1-wifi-bot)"
+        if not live_models:
+            # Fallback to workflowId if a silent call had no GENERATION spans
+            for o in s_obs:
+                meta = o.get("metadata")
+                if isinstance(meta, dict) and str(meta.get("workflowId") or "") == "6b112f4d6acec92878924cdc":
+                    model_family = "Gemini (gemini-3.5-flash)"
+                    break
+        short_model = "Gemini" if "Gemini" in model_family else "GPT-4.1"
+        call_lead_keys: set[str] = set()
 
         # Tools (fingerprinted unique requests)
         fp_ok: dict[tuple[str, str], bool] = {}
@@ -369,19 +378,32 @@ def analyze_window(
             key = (tname, fp)
             fp_ok[key] = fp_ok.get(key, False) or (not is_err)
 
-            if tname == "create_booking_order":
+            if tname == "get_wifi_lead_details":
+                inp_p = a29.safe_parse_obj(o.get("input"))
+                if isinstance(inp_p, dict) and inp_p.get("leadId"):
+                    call_lead_keys.add(str(inp_p["leadId"]).strip())
+                inner_ld = a29.safe_parse_obj(out_raw.get("content")) if isinstance(out_raw, dict) and "content" in out_raw else out_raw
+                if isinstance(inner_ld, dict) and inner_ld.get("leadId"):
+                    call_lead_keys.add(str(inner_ld["leadId"]).strip())
+            elif tname == "create_booking_order":
                 cbo_trig = True
                 if not is_err:
                     cbo_ok = True
                     inner = a29.safe_parse_obj(out_raw.get("content")) if isinstance(out_raw, dict) and "content" in out_raw else out_raw
-                    if isinstance(inner, dict) and inner.get("whatsappSend") is False:
-                        wa_false_booked = True
+                    if isinstance(inner, dict):
+                        if inner.get("whatsappSend") is False:
+                            wa_false_booked = True
+                        if inner.get("orderId"):
+                            call_lead_keys.add(str(inner["orderId"]).strip())
             elif tname == "get_prospective_plans" and is_err and "circleid is required" in out_str.lower():
                 gpp_missing = True
             elif tname == "submit_disposition_code":
                 inp_p = a29.safe_parse_obj(o.get("input"))
-                if isinstance(inp_p, dict) and inp_p.get("dispositionCode"):
-                    airtel_disp = str(inp_p["dispositionCode"])
+                if isinstance(inp_p, dict):
+                    if inp_p.get("dispositionCode"):
+                        airtel_disp = str(inp_p["dispositionCode"])
+                    if inp_p.get("txn_id"):
+                        call_lead_keys.add(str(inp_p["txn_id"]).strip())
                 if is_err:
                     sdc_err = True
                 else:
@@ -438,6 +460,8 @@ def analyze_window(
                 "trace_id": trace_id,
                 "circle": circle,
                 "model_family": model_family,
+                "short_model": short_model,
+                "lead_keys": call_lead_keys,
                 "dur": dur,
                 "is_human": is_human,
                 "is_silent": (not is_human) and (not is_vm),
@@ -488,9 +512,15 @@ def analyze_window(
         "gpp_missing_circle": [c["trace_id"] for c in calls if c["gpp_missing"]][:3],
     }
 
+    lead_models_map: dict[str, str] = {}
+    for c in calls:
+        for lk in c.get("lead_keys") or ():
+            lead_models_map[lk] = c["short_model"]
+
     summary = {
         "date_ist": win_start_ist.strftime("%Y-%m-%d"),
         "hour_ist": win_start_ist.hour,
+        "lead_models": lead_models_map,
         "all_connected": len(calls),
         "human_spoken": sum(1 for c in calls if c["is_human"]),
         "silent_calls": sum(1 for c in calls if c["is_silent"]),
@@ -819,6 +849,68 @@ def get_tech_alert_metrics(
     }
 
 
+def _backfill_lead_models_from_langfuse(
+    store: MetricsStore,
+    report_date: str,
+    window_end_hour: int,
+    env_file: Path,
+) -> None:
+    """One-time fast backfill of leadId/orderId -> GPT-4.1|Gemini for today & yesterday when a paid order is uncached."""
+    try:
+        cfg = AppConfig.from_env(env_file, require_langfuse=True)
+    except Exception:
+        return
+    day_dt = datetime.strptime(report_date, "%Y-%m-%d").replace(tzinfo=IST)
+    start_utc = (day_dt - timedelta(days=1)).replace(hour=8).astimezone(timezone.utc)
+    end_utc = (day_dt + timedelta(hours=max(1, window_end_hour + 1))).astimezone(timezone.utc)
+    mapping: dict[str, str] = {}
+    try:
+        with httpx.Client(
+            base_url=cfg.base_url,
+            auth=(cfg.langfuse_public_key, cfg.langfuse_secret_key),
+            verify=cfg.verify_ssl,
+            trust_env=cfg.trust_env,
+            timeout=httpx.Timeout(connect=15.0, read=45.0, write=15.0, pool=15.0),
+        ) as client:
+            for tname in ("get_wifi_lead_details", "create_booking_order"):
+                cursor = None
+                while True:
+                    params: dict[str, Any] = {
+                        "limit": 1000,
+                        "type": "TOOL",
+                        "name": tname,
+                        "fromStartTime": start_utc.isoformat().replace("+00:00", "Z"),
+                        "toStartTime": end_utc.isoformat().replace("+00:00", "Z"),
+                        "fields": "core,basic,io,metadata",
+                    }
+                    if cursor:
+                        params["cursor"] = cursor
+                    payload = _request_with_retry(client, "/api/public/v2/observations", params)
+                    batch = payload.get("data", [])
+                    if not batch:
+                        break
+                    for o in batch:
+                        meta = o.get("metadata") or {}
+                        wf = str(meta.get("workflowId") or "") if isinstance(meta, dict) else ""
+                        short_m = "Gemini" if wf == "6b112f4d6acec92878924cdc" else "GPT-4.1"
+                        if tname == "get_wifi_lead_details":
+                            inp_p = a29.safe_parse_obj(o.get("input"))
+                            if isinstance(inp_p, dict) and inp_p.get("leadId"):
+                                mapping[str(inp_p["leadId"]).strip()] = short_m
+                        else:
+                            out_raw = a29.safe_parse_obj(o.get("output"))
+                            inner = a29.safe_parse_obj(out_raw.get("content")) if isinstance(out_raw, dict) and "content" in out_raw else out_raw
+                            if isinstance(inner, dict) and inner.get("orderId"):
+                                mapping[str(inner["orderId"]).strip()] = short_m
+                    cursor = (payload.get("meta") or {}).get("cursor")
+                    if not cursor:
+                        break
+        if mapping:
+            store.upsert_lead_models(mapping, report_date)
+    except Exception:
+        pass
+
+
 def format_hourly_digest(
     store: MetricsStore,
     summary: dict[str, Any],
@@ -881,19 +973,47 @@ def format_hourly_digest(
             )
         )
 
+    # Attribute today's TaskManager paid orders to GPT-4.1 vs Gemini via SQLite lead_models mapping
+    gpt_paid: int | None = None
+    gem_paid: int | None = None
+    if payments is not None:
+        lookup_keys: list[str] = []
+        for _circ, oid, lid, tid in payments.today_rows:
+            for k in (oid, lid, tid):
+                if k:
+                    lookup_keys.append(k)
+        lm_map = store.get_lead_models(lookup_keys)
+        has_missing = any(
+            not (lm_map.get(oid) or lm_map.get(lid) or lm_map.get(tid))
+            for _circ, oid, lid, tid in payments.today_rows
+        )
+        if has_missing and env_file.exists():
+            _backfill_lead_models_from_langfuse(store, dt, window_end_hour, env_file)
+            lm_map = store.get_lead_models(lookup_keys)
+        gpt_paid = 0
+        gem_paid = 0
+        for _circ, oid, lid, tid in payments.today_rows:
+            m = lm_map.get(oid) or lm_map.get(lid) or lm_map.get(tid)
+            if m == "Gemini":
+                gem_paid += 1
+            elif m == "GPT-4.1":
+                gpt_paid += 1
+
     # Extract GPT-4.1 and Gemini cumulative stats (using median/P50 LLM reply time in seconds)
-    gpt_stats = ModelStats("GPT-4.1", 0, 0, 0, None)
-    gem_stats = ModelStats("Gemini", 0, 0, 0, None)
+    gpt_stats = ModelStats("GPT-4.1", 0, 0, 0, None, paid=gpt_paid)
+    gem_stats = ModelStats("Gemini", 0, 0, 0, None, paid=gem_paid)
     for m in cum_models:
         rep_sec = round(float(m["p50_llm_ms"]) / 1000.0, 1) if m.get("p50_llm_ms") else None
+        is_gem = "Gemini" in m["model_family"]
         st = ModelStats(
-            name="Gemini" if "Gemini" in m["model_family"] else "GPT-4.1",
+            name="Gemini" if is_gem else "GPT-4.1",
             calls=int(m["all_connected"]),
             spoke=int(m["human_spoken"]),
             bookings=int(m["booked"]),
             reply_sec=rep_sec,
+            paid=gem_paid if is_gem else gpt_paid,
         )
-        if st.name == "Gemini":
+        if is_gem:
             gem_stats = st
         else:
             gpt_stats = st

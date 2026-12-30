@@ -71,6 +71,7 @@ class ModelStats:
     # Median (P50) LLM reply latency in seconds (same median/P50 latency statistic used everywhere)
     reply_sec: float | None = None
     conv_override: float | None = None
+    paid: int | None = None
 
 
 @dataclass
@@ -141,6 +142,18 @@ def format_pct_change(cur: int, prev: int | None, vs_label: str = "vs yesterday"
         return f"(0%{suffix})" if cur == 0 else f"(+100%{suffix})"
     pct = round(((cur - prev) / prev) * 100.0)
     return f"({pct:+d}%{suffix})"
+
+
+def format_bookings_vs_y(cur: int, prev: int | None) -> str:
+    """Format bookings vs yesterday with delta, %, and yesterday count (e.g. (+49, +98% vs Y:50))."""
+    if prev is None:
+        return "(n/a vs yesterday)"
+    delta = cur - prev
+    if prev == 0:
+        pct_s = "0%" if cur == 0 else "+100%"
+    else:
+        pct_s = f"{round(((cur - prev) / prev) * 100.0):+d}%"
+    return f"({delta:+d}, {pct_s} vs Y:{prev})"
 
 
 def format_pp_delta(delta_pp: float | None, vs_label: str = "", unit: str = "pp") -> str:
@@ -453,7 +466,7 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
     audio_action = "No action needed." if audio_pct < AUDIO_ALERT_PCT else "⚠️ Investigating."
 
     link_fail_icon = "🔴" if (data.agreed > 0 and link_fail_pct >= P0_LINK_FAIL_PCT) else ("🟠" if link_fail_count > 0 else "🟢")
-    bookings_y_pct = format_pct_change(data.bookings, data.y_bookings, vs_label="vs yesterday")
+    bookings_y_summary = format_bookings_vs_y(data.bookings, data.y_bookings)
     conv_delta_pct = format_pp_delta(conv_spoke_delta_pp, unit="%")
 
     paid_in_one_line: list[str] = []
@@ -482,9 +495,17 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         f"{'':<14s}{'GPT-4.1':>8s}  {'Gemini':>7s}",
         f"{'Calls':<14s}{data.gpt.calls:>8d}  {data.gemini.calls:>7d}",
         f"{'Bookings':<14s}{data.gpt.bookings:>8d}  {data.gemini.bookings:>7d}",
-        f"{'Conversion':<14s}{gpt_conv:>7.1f}%  {gem_conv:>6.1f}%",
-        f"{'Avg reply':<14s}{lat_gpt_str:>8s}  {lat_gem_str:>7s}",
     ]
+    if has_paid and (data.gpt.paid is not None or data.gemini.paid is not None):
+        gp = int(data.gpt.paid or 0)
+        mp = int(data.gemini.paid or 0)
+        model_lines.append(f"{'Paid':<14s}{gp:>8d}  {mp:>7d}")
+    model_lines.extend(
+        [
+            f"{'Conversion':<14s}{gpt_conv:>7.1f}%  {gem_conv:>6.1f}%",
+            f"{'Avg reply':<14s}{lat_gpt_str:>8s}  {lat_gem_str:>7s}",
+        ]
+    )
     if better_model_flag:
         model_lines.append(f"Winner: {better_model_flag}")
 
@@ -496,7 +517,7 @@ def render_leadership_digest(data: LeadershipDigestData) -> str:
         f"  {status_reason}",
         "",
         "🧭 IN ONE LINE",
-        f"{data.bookings} bookings {bookings_y_pct}",
+        f"{data.bookings} bookings {bookings_y_summary}",
         *paid_in_one_line,
         f"Conversion {trend_word}: {conv_spoke:.1f}% {conv_delta_pct}",
         f"{link_fail_icon} Link failed: {link_fail_count} of {data.agreed} ({link_fail_pct:.0f}%)",

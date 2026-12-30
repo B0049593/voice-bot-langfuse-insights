@@ -135,7 +135,7 @@ class TestLeadershipDigest(unittest.TestCase):
         # Single source of truth across IN ONE LINE, Funnel, and TOTAL
         self.assertIsNotNone(re.search(r"TOTAL\s+466\s+24\s+9\.5\s+▼0\.1", text))
         self.assertIn("Conv (spoke):   9.5% (-0.1pp)", text)
-        self.assertIn("24 bookings (+200% vs yesterday)", text)
+        self.assertIn("24 bookings (+16, +200% vs Y:8)", text)
         self.assertIn("Conversion steady: 9.5% (-0.1%)", text)
 
         # Mobile iPhone Telegram <pre> width check: every tabular/funnel row must stay <= 35 chars
@@ -331,17 +331,19 @@ class TestLeadershipDigest(unittest.TestCase):
                 CircleRow("PB", calls=140, spoke=70, bookings=8, paid=2, y_spoke=50, y_bookings=4),
                 CircleRow("HP", calls=220, spoke=110, bookings=10, paid=1, y_spoke=60, y_bookings=3),
             ],
-            gpt=ModelStats("GPT-4.1", 1100, 600, 36, 1.8),
-            gemini=ModelStats("Gemini", 750, 410, 58, 1.7),
+            gpt=ModelStats("GPT-4.1", 1100, 600, 36, 1.8, paid=3),
+            gemini=ModelStats("Gemini", 750, 410, 58, 1.7, paid=2),
             last_hr_latency_sec=1.9,
             speech_drops=1,
             timeouts=2,
         )
         rendered = render_leadership_digest(data)
         text = _unwrap_pre(rendered)
+        self.assertIn("94 bookings (+39, +71% vs Y:55)", text)
         self.assertIn("5 paid (-1 vs Y) | 5.3% of bk", text)
         self.assertIn("Paid ........    5 (-1)", text)
         self.assertIn("Paid/Booked:    5.3% (-5.6pp)", text)
+        self.assertIsNotNone(re.search(r"Paid\s+3\s+2", text))
         self.assertIsNotNone(re.search(r"Circle\s+Call\s+Bk\s+Pd\s+C%\s+vs Y", text))
         self.assertIsNotNone(re.search(r"TOTAL\s+1850\s+94\s+5\s+9\.3", text))
         for ln in text.splitlines():
