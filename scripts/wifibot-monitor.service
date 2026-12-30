@@ -1,0 +1,16 @@
+[Unit]
+Description=Airtel Wi-Fi Voice Bot Telegram Monitor Scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/tts_data/siddharth/voice-bot-langfuse-insights
+ExecStart=/bin/bash -c 'exec /tts_data/siddharth/wifibot_env/bin/python /tts_data/siddharth/voice-bot-langfuse-insights/scripts/vm_daemon.py >> /tts_data/siddharth/voice-bot-langfuse-insights/logs/vm_daemon.log 2>&1'
+Restart=always
+RestartSec=10
+KillMode=process
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

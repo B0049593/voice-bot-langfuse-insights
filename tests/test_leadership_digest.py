@@ -25,6 +25,7 @@ from voice_insights.alerting.leadership_digest import (
 )
 from voice_insights.alerting.monitor import get_tech_alert_metrics
 from voice_insights.alerting.store import MetricsStore
+from voice_insights.alerting.telegram import TelegramConfig, _parse_chat_ids
 
 
 def _unwrap_pre(rendered: str) -> str:
@@ -81,20 +82,20 @@ class TestLeadershipDigest(unittest.TestCase):
         self.assertEqual(
             [c["label"] for c in ordered],
             [
-                "UP East",
-                "Himachal",
-                "Bihar/Jhar.",
-                "UP West",
-                "Punjab*",
-                "Delhi*",
+                "UPE",
+                "HP",
+                "BHJ",
+                "UPW",
+                "PB*",
+                "Del*",
                 "CUSTOM*",
             ],
         )
         insights = build_circle_insights(ordered, total_bookings=21)
         self.assertEqual(len(insights), 3)
-        self.assertTrue(insights[0].startswith("👉 UP East leads") and "— watch." in insights[0])
-        self.assertIn("UP West", insights[1])
-        self.assertEqual(insights[2], "👉 Zero bookings so far: Delhi, CUSTOM.")
+        self.assertTrue(insights[0].startswith("👉 UPE leads") and "— watch." in insights[0])
+        self.assertIn("UPW", insights[1])
+        self.assertEqual(insights[2], "👉 Zero bookings so far: Del, CUSTOM.")
 
     def test_total_reconciliation_and_discrepancy_warnings(self) -> None:
         data = LeadershipDigestData(
@@ -132,15 +133,16 @@ class TestLeadershipDigest(unittest.TestCase):
         self.assertTrue(any("Circle sum differs from funnel TOTAL" in m and "465" in m and "466" in m for m in cm.output))
         self.assertTrue(any("Booking-link failure discrepancy" in m for m in cm.output))
 
-        # Single source of truth across IN ONE LINE, Funnel, and TOTAL
-        self.assertIsNotNone(re.search(r"TOTAL\s+466\s+24\s+9\.5\s+▼0\.1", text))
+        # Single source of truth across SUMMARY, Funnel, and TOT.
+        self.assertIn("🧭 SUMMARY", text)
+        self.assertIsNotNone(re.search(r"TOT\.\s+466\s+24\s+9\.5\s+▼0\.1", text))
         self.assertIn("Conv (spoke):   9.5% (-0.1pp)", text)
         self.assertIn("24 bookings (+16, +200% vs Y:8)", text)
         self.assertIn("Conversion steady: 9.5% (-0.1%)", text)
 
         # Mobile iPhone Telegram <pre> width check: every tabular/funnel row must stay <= 35 chars
         for ln in text.splitlines():
-            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Conv (", "Drop ", "Circle ", "UP East", "Himachal", "TOTAL", "Calls ", "Conversion ", "Avg reply ")):
+            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Conv (", "Drop ", "Cir. ", "UPE", "HP", "TOT.", "Calls ", "Conversion ", "Avg reply ")):
                 self.assertLessEqual(len(ln), 35, f"Line exceeds 35-char mobile width ({len(ln)}): {ln!r}")
 
         for forbidden in ("Disposition", "circleId", "get_prospective_plans", "HTTP 400", "ACTIVE ALERTS"):
@@ -212,11 +214,11 @@ class TestLeadershipDigest(unittest.TestCase):
             last_hr_latency_sec=1.2,
         )
         rendered = render_leadership_digest(data)
-        self.assertIn("J&amp;K", render_leadership_digest(
+        self.assertIn("A&amp;B", render_leadership_digest(
             LeadershipDigestData(
                 report_date="2026-12-30", window_end_hour=10, answered=10, spoke=5, silent=4, voicemail=1,
                 agreed=1, bookings=1, drop10s_count=2, bot_accurate_count=5, hallucinations=0, false_link_claims=0,
-                circles=[CircleRow("JK", calls=10, spoke=5, bookings=1)],
+                circles=[CircleRow("A&B", calls=10, spoke=5, bookings=1)],
             )
         ))
         self.assertIn("(&lt;1.5s goal)", rendered)
@@ -340,16 +342,41 @@ class TestLeadershipDigest(unittest.TestCase):
         rendered = render_leadership_digest(data)
         text = _unwrap_pre(rendered)
         self.assertIn("94 bookings (+39, +71% vs Y:55)", text)
-        self.assertIn("5 paid (-1 vs Y) | 5.3% of bk", text)
+        self.assertIn("5 paid (-1 vs Y)", text)
+        self.assertIn("5.3% of bk | 0.27% of ans", text)
         self.assertIn("Paid ........    5 (-1)", text)
         self.assertIn("Paid/Booked:    5.3% (-5.6pp)", text)
+        self.assertIn("Paid/Answered: 0.27% (-0.40pp)", text)
         self.assertIsNone(re.search(r"Paid\s+3\s+2", text))
-        self.assertIsNotNone(re.search(r"Circle\s+Call\s+Bk\s+Pd\s+C%\s+vs Y", text))
-        self.assertIsNotNone(re.search(r"TOTAL\s+1850\s+94\s+5\s+9\.3", text))
+        self.assertIsNotNone(re.search(r"Cir\.\s+Call\s+Bk\s+Pd\s+Pd%\s+C%\s+vs Y", text))
+        self.assertIsNotNone(re.search(r"UPE\s+600\s+40\s+1\s+0\.17\s+12\.5", text))
+        self.assertIsNotNone(re.search(r"PB\s+140\s+8\s+2\s+1\.43\s+11\.4", text))
+        self.assertIsNotNone(re.search(r"TOT\.\s+1850\s+94\s+5\s+0\.27\s+9\.3", text))
         for ln in text.splitlines():
-            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Paid", "Conv (", "Drop ", "Circle ", "UP East", "Bihar", "Punjab", "Himachal", "TOTAL", "Calls ", "Conversion ", "Avg reply ")):
+            if ln.startswith(("Answered", " ├", " └", "Agreed", "Bookings", "Paid", "Conv (", "Drop ", "Cir. ", "UPE", "BHJ", "PB", "HP", "TOT.", "Calls ", "Conversion ", "Avg reply ")):
                 self.assertLessEqual(len(ln), 35, f"Line exceeds 35-char mobile width ({len(ln)}): {ln!r}")
         self.assertLess(len(rendered), 4096)
+    def test_telegram_multi_chat_id_parsing(self) -> None:
+        self.assertEqual(_parse_chat_ids("673911186, -5474169548, 673911186"), ["673911186", "-5474169548"])
+        self.assertEqual(_parse_chat_ids(""), [])
+
+        with tempfile.TemporaryDirectory() as td:
+            env_path = Path(td) / ".env"
+            env_path.write_text(
+                "TELEGRAM_BOT_TOKEN=123:abc\n"
+                "TELEGRAM_CHAT_ID=673911186,-5474169548\n"
+                "TELEGRAM_ALERTS_CHAT_ID=\n",
+                encoding="utf-8",
+            )
+            import os
+            from unittest.mock import patch
+
+            with patch.dict(os.environ, {}, clear=True):
+                cfg = TelegramConfig.from_env(env_path, require_chat_id=True)
+                self.assertEqual(cfg.digest_chat_ids, ["673911186", "-5474169548"])
+                self.assertEqual(cfg.alerts_chat_ids, ["673911186", "-5474169548"])
+                self.assertEqual(cfg.digest_chat_id, "673911186")
+                self.assertEqual(cfg.alerts_chat_id, "673911186")
 
 
 if __name__ == "__main__":

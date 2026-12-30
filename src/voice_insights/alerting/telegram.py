@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -19,15 +19,43 @@ def _parse_bool(value: str | None, default: bool = True) -> bool:
     return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
+def _parse_chat_ids(value: str | None) -> list[str]:
+    """Parse one or more comma/whitespace-separated Telegram chat IDs, deduplicating in order."""
+    if not value:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in value.replace(";", ",").split(","):
+        cid = part.strip()
+        if cid and cid not in seen:
+            seen.add(cid)
+            out.append(cid)
+    return out
+
+
 @dataclass
 class TelegramConfig:
     bot_token: str
     digest_chat_id: str
     alerts_chat_id: str
+    digest_chat_ids: list[str] = field(default_factory=list)
+    alerts_chat_ids: list[str] = field(default_factory=list)
     api_base: str = "https://api.telegram.org"
     verify_ssl: bool = True
     trust_env: bool = True
     timeout_seconds: float = 20.0
+
+    def __post_init__(self) -> None:
+        if not self.digest_chat_ids and self.digest_chat_id:
+            self.digest_chat_ids = _parse_chat_ids(self.digest_chat_id)
+        if not self.alerts_chat_ids and self.alerts_chat_id:
+            self.alerts_chat_ids = _parse_chat_ids(self.alerts_chat_id)
+        if not self.alerts_chat_ids and self.digest_chat_ids:
+            self.alerts_chat_ids = list(self.digest_chat_ids)
+        if self.digest_chat_ids:
+            self.digest_chat_id = self.digest_chat_ids[0]
+        if self.alerts_chat_ids:
+            self.alerts_chat_id = self.alerts_chat_ids[0]
 
     @classmethod
     def from_env(cls, env_file: str | Path | None = None, require_chat_id: bool = True) -> "TelegramConfig":
@@ -37,18 +65,20 @@ class TelegramConfig:
             load_dotenv(override=False)
 
         token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        digest_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-        alerts_chat = os.getenv("TELEGRAM_ALERTS_CHAT_ID", "").strip() or digest_chat
+        digest_ids = _parse_chat_ids(os.getenv("TELEGRAM_CHAT_ID", ""))
+        alerts_ids = _parse_chat_ids(os.getenv("TELEGRAM_ALERTS_CHAT_ID", "")) or list(digest_ids)
 
         if not token:
             raise ValueError("Missing TELEGRAM_BOT_TOKEN in .env")
-        if require_chat_id and not digest_chat:
+        if require_chat_id and not digest_ids:
             raise ValueError("Missing TELEGRAM_CHAT_ID in .env (run scripts/telegram_setup_check.py to discover it)")
 
         return cls(
             bot_token=token,
-            digest_chat_id=digest_chat,
-            alerts_chat_id=alerts_chat,
+            digest_chat_id=digest_ids[0] if digest_ids else "",
+            alerts_chat_id=alerts_ids[0] if alerts_ids else "",
+            digest_chat_ids=digest_ids,
+            alerts_chat_ids=alerts_ids,
             api_base=os.getenv("TELEGRAM_API_BASE", "https://api.telegram.org").strip().rstrip("/"),
             verify_ssl=_parse_bool(os.getenv("TELEGRAM_VERIFY_SSL"), default=True),
             trust_env=_parse_bool(os.getenv("TELEGRAM_TRUST_ENV"), default=True),

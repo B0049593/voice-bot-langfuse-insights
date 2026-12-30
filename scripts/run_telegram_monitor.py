@@ -150,15 +150,23 @@ def main() -> int:
 
     tg_cfg = TelegramConfig.from_env(ENV_FILE, require_chat_id=True)
     tg = TelegramClient(tg_cfg)
+    had_error = False
     for kind, msg, silent in messages_to_send:
-        chat_id = tg_cfg.alerts_chat_id if kind == "alert" else tg_cfg.digest_chat_id
-        tg.send_html(msg, chat_id=chat_id, disable_notification=silent)
-        print(f"[SENT] Telegram {kind} -> chat_id={chat_id} ({len(msg)} chars)")
-        if kind == "alert" and args.mode != "replay":
+        chat_ids = tg_cfg.alerts_chat_ids if kind == "alert" else tg_cfg.digest_chat_ids
+        sent_any = False
+        for chat_id in chat_ids:
+            try:
+                tg.send_html(msg, chat_id=chat_id, disable_notification=silent)
+                print(f"[SENT] Telegram {kind} -> chat_id={chat_id} ({len(msg)} chars)")
+                sent_any = True
+            except Exception as exc:
+                had_error = True
+                print(f"[ERROR] Telegram {kind} -> chat_id={chat_id} failed: {exc}", file=sys.stderr)
+        if sent_any and kind == "alert" and args.mode != "replay":
             for a in fresh_alerts:
                 store.record_alert(a["key"], a["severity"], dt, hr, a["title"])
 
-    return 0
+    return 1 if had_error else 0
 
 
 if __name__ == "__main__":

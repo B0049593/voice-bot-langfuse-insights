@@ -46,14 +46,17 @@ def main() -> int:
         print("       -> Open Telegram, search for your bot, send it 'hi' (or add it to a group and send a message), then re-run this script.")
 
     if args.send_test:
-        if not cfg.digest_chat_id:
+        targets = list(dict.fromkeys([*cfg.digest_chat_ids, *cfg.alerts_chat_ids]))
+        if not targets:
             print("\n[ERROR] TELEGRAM_CHAT_ID is blank in .env. Set it first and re-run with --send-test.")
             return 1
-        tg.send_html(
-            "✅ <b>Test Alert Connected!</b>\nYour Airtel Wi-Fi Voice Bot Langfuse Monitor can now deliver hourly digests &amp; P0 alerts to this chat.",
-            chat_id=cfg.digest_chat_id,
-        )
-        print(f"\n[SENT] Test message delivered to chat_id={cfg.digest_chat_id}!")
+        print(f"\n[CONFIG] digest_chat_ids={cfg.digest_chat_ids} | alerts_chat_ids={cfg.alerts_chat_ids}")
+        for cid in targets:
+            tg.send_html(
+                "✅ <b>Test Alert Connected!</b>\nYour Airtel Wi-Fi Voice Bot Langfuse Monitor can now deliver hourly digests &amp; P0 alerts to this chat.",
+                chat_id=cid,
+            )
+            print(f"[SENT] Test message delivered to chat_id={cid}!")
     return 0
 
 
