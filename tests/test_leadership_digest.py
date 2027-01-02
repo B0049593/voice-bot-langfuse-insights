@@ -508,6 +508,145 @@ class TestLeadershipDigest(unittest.TestCase):
         )
         self.assertIn("Next update: 31-Dec-2026 10:05 IST", auto_text)
 
+    def test_executive_scorecard_rendering_and_opt_in_chat_ids(self) -> None:
+        from voice_insights.alerting.executive_scorecard import (
+            ExecutiveScorecardData,
+            render_executive_scorecard,
+        )
+
+        data = ExecutiveScorecardData(
+            report_date="2026-12-31",
+            window_end_hour=14,
+            answered=2112,
+            spoke=1099,
+            engaged=711,
+            agreed=74,
+            cbo_triggered=72,
+            bookings=69,
+            hard_halluc=4,
+            halluc_links=2,
+            stt_errors=3,
+            llm_timeouts=6,
+            paid=3,
+            circles=[
+                CircleRow("DEL", calls=74, spoke=40, bookings=8, y_spoke=40, y_bookings=1),
+                CircleRow("PB", calls=140, spoke=62, bookings=10, delta_pp_override=5.7),
+                CircleRow("RAJ", calls=116, spoke=65, bookings=7, delta_pp_override=-4.2),
+                CircleRow("UPE", calls=442, spoke=272, bookings=22, delta_pp_override=-2.3),
+                CircleRow("HAR", calls=59, spoke=37, bookings=3, delta_pp_override=1.4),
+                CircleRow("HP", calls=573, spoke=238, bookings=5, delta_pp_override=-3.7),
+            ],
+            three_day_start_date="2026-12-29",
+            three_day_end_date="2026-12-31",
+            three_day_calls=9681,
+            three_day_conversations=5410,
+            three_day_bookings=387,
+            three_day_stt_errors=6,
+            three_day_llm_timeouts=37,
+            three_day_hard_halluc=29,
+        )
+        rendered = render_executive_scorecard(data)
+        text = _unwrap_pre(rendered)
+        self.assertIn("🗓️ 31-Dec-2026 | Till 14:00 IST", text)
+        self.assertIn("Status: 🟢 Stable & Healthy", text)
+        self.assertIn("Voice stability ..... 99.6%", text)
+        self.assertIn("Factual accuracy .... 99.6%", text)
+        self.assertIn("Link accuracy ....... 99.8%", text)
+        self.assertIn("Booking success ..... 95.8% 69/72", text)
+        self.assertIn("Answered ............ 2,112", text)
+        self.assertIn("Engaged .............   711", text)
+        self.assertIn("Paid ................     3", text)
+        self.assertIn("Conversion (engaged)   9.7%", text)
+        self.assertIn("Conversion (spoke) ..  6.3%", text)
+        self.assertIn("Del     74   8     20.0%  +17.5pp", text)
+        self.assertIn("UPE    442  22      8.1%  #1 Vol.", text)
+        self.assertIn("📈 3-DAY STABILITY (29–31 Dec)", text)
+        self.assertIn("Calls handled ....... 9,681", text)
+        self.assertIn("Bookings created ....   387", text)
+        self.assertIn("Voice stability ..... 99.6%", text)
+        self.assertIn("Factual accuracy .... 99.5%", text)
+        self.assertLess(len(rendered), 4096)
+
+        with tempfile.TemporaryDirectory() as td:
+            env_path = Path(td) / ".env"
+            env_path.write_text(
+                "TELEGRAM_BOT_TOKEN=123:abc\n"
+                "TELEGRAM_CHAT_ID=673911186,-5474169548,-5436270014\n"
+                "TELEGRAM_SCORECARD_CHAT_ID=673911186,-5436270014\n",
+                encoding="utf-8",
+            )
+            import os
+            from unittest.mock import patch
+
+            with patch.dict(os.environ, {}, clear=True):
+                cfg = TelegramConfig.from_env(env_path, require_chat_id=True)
+                self.assertEqual(cfg.scorecard_chat_ids, ["673911186", "-5436270014"])
+                self.assertEqual(cfg.scorecard_chat_id, "673911186")
+                self.assertEqual(cfg.digest_chat_ids, ["673911186", "-5474169548", "-5436270014"])
+
+            # Blank TELEGRAM_SCORECARD_CHAT_ID must stay empty (strictly opt-in)
+            env_path.write_text(
+                "TELEGRAM_BOT_TOKEN=123:abc\n"
+                "TELEGRAM_CHAT_ID=673911186,-5474169548,-5436270014\n"
+                "TELEGRAM_SCORECARD_CHAT_ID=\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                cfg = TelegramConfig.from_env(env_path, require_chat_id=True)
+                self.assertEqual(cfg.scorecard_chat_ids, [])
+
+    def test_store_get_multi_day_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = MetricsStore(Path(td) / "test.db")
+            base = {
+                "all_connected": 100,
+                "human_spoken": 50,
+                "silent_calls": 30,
+                "voicemail_calls": 20,
+                "engaged_calls": 35,
+                "lt10s_calls": 20,
+                "agreed": 5,
+                "cbo_triggered": 5,
+                "booked": 4,
+                "cbo_perm_fail": 1,
+                "gpp_missing_circle": 0,
+                "crm_400_fail": 0,
+                "uniq_tool_total": 100,
+                "uniq_tool_failed": 1,
+                "perf_well_human": 45,
+                "hard_halluc": 1,
+                "halluc_links": 0,
+                "wa_overpromises": 0,
+                "stt_errors": 1,
+                "llm_timeouts": 1,
+                "disp_errors": 0,
+                "p50_llm_ms": 1500.0,
+                "p95_llm_ms": 2000.0,
+                "p50_ttft_ms": 1000.0,
+                "p50_stt_ms": 200.0,
+                "p95_stt_ms": 400.0,
+                "p50_tts_ttfb_ms": 150.0,
+                "p50_v2v_ms": 1600.0,
+                "p95_v2v_ms": 2500.0,
+                "cost_usd": 0.1,
+                "sample_traces": {},
+            }
+            store.upsert_hour({**base, "date_ist": "2026-12-31", "hour_ist": 10}, [], [])
+            store.upsert_hour({**base, "date_ist": "2027-01-01", "hour_ist": 15}, [], [])
+            store.upsert_hour({**base, "date_ist": "2027-01-02", "hour_ist": 11}, [], [])
+            # Hour 14 on 2027-01-02 should be excluded when through_hour_ist=11
+            store.upsert_hour({**base, "date_ist": "2027-01-02", "hour_ist": 14}, [], [])
+
+            agg = store.get_multi_day_summary("2027-01-02", through_hour_ist=11, num_days=3)
+            self.assertEqual(agg["start_date_ist"], "2026-12-31")
+            self.assertEqual(agg["end_date_ist"], "2027-01-02")
+            self.assertEqual(agg["all_connected"], 300)
+            self.assertEqual(agg["human_spoken"], 150)
+            self.assertEqual(agg["booked"], 12)
+            self.assertEqual(agg["hard_halluc"], 3)
+            self.assertEqual(agg["stt_errors"], 3)
+            self.assertEqual(agg["llm_timeouts"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

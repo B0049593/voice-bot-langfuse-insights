@@ -18,6 +18,7 @@ from voice_insights.alerting.monitor import (
     evaluate_alerts,
     fetch_langfuse_window,
     format_alert_message,
+    format_executive_scorecard,
     format_hourly_digest,
 )
 from voice_insights.alerting.store import MetricsStore
@@ -38,12 +39,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Wi-Fi Voice Bot Hourly Monitor & Telegram Alerter")
     parser.add_argument(
         "--mode",
-        choices=["digest", "alerts", "eod", "replay"],
+        choices=["digest", "scorecard", "alerts", "eod", "replay"],
         default="digest",
-        help="digest=pull last completed hour + send digest; alerts=pull last 60m + alert only on breaches; eod=send end-of-day summary; replay=replay a historical hour from SQLite",
+        help="digest=pull last completed hour + send hourly ops digest; scorecard=pull last completed hour + send executive scorecard; alerts=pull last 60m + alert only on breaches; eod=send end-of-day summary; replay=replay a historical hour from SQLite",
     )
     parser.add_argument("--date", help="Override IST date YYYY-MM-DD (used with replay or manual backfill)")
     parser.add_argument("--hour", type=int, help="Override IST hour 0–23 (e.g. 15 means 15:00–16:00 IST)")
+    parser.add_argument("--from-store", action="store_true", help="Build digest/scorecard from existing SQLite metrics without re-fetching Langfuse")
     parser.add_argument("--dry-run", action="store_true", help="Print formatted Telegram message without sending (also honored via DRY_RUN=1)")
     parser.add_argument("--no-cooldown", action="store_true", help="Ignore alert cooldown window (for testing)")
     args = parser.parse_args()
@@ -76,7 +78,7 @@ def main() -> int:
     hr = win_start_ist.hour
     langfuse_host = ""
 
-    if args.mode == "replay":
+    if args.mode == "replay" or args.from_store:
         summary = store.get_hour_summary(dt, hr)
         if not summary:
             print(f"[ERROR] No seeded/stored data in {DB_PATH} for {dt} hour {hr:02d}. Run scripts/seed_alert_history.py first.", file=sys.stderr)
@@ -111,11 +113,11 @@ def main() -> int:
         obs, scores = fetch_langfuse_window(cfg, fetch_start, fetch_end)
         print(f"[Langfuse] Fetched {len(obs):,} observations, {len(scores):,} scores", flush=True)
         summary, circles, models = analyze_window(obs, scores, win_start_ist, win_end_ist)
-        if args.mode in ("digest", "eod"):
+        if args.mode in ("digest", "scorecard", "eod"):
             store.upsert_hour(summary, circles, models)
 
     # Skip noisy 0-call digest before calling starts (e.g. 08:00–09:00 IST)
-    if args.mode == "digest" and summary["all_connected"] == 0 and hr < thresholds.active_start_hour_ist:
+    if args.mode in ("digest", "scorecard") and summary["all_connected"] == 0 and hr < thresholds.active_start_hour_ist:
         print(f"[SKIP] {dt} {hr:02d}:00–{hr+1:02d}:00 IST had 0 calls (pre-dialer window).")
         return 0
 
@@ -132,6 +134,9 @@ def main() -> int:
         # Leadership hourly update is sent cleanly on its own (technical alerts stay decoupled via get_tech_alert_metrics)
         digest_html = format_hourly_digest(store, summary, circles, models, alerts, is_eod=(args.mode == "eod"))
         messages_to_send.append(("digest", digest_html, False))
+    elif args.mode == "scorecard":
+        scorecard_html = format_executive_scorecard(store, summary, circles, models)
+        messages_to_send.append(("scorecard", scorecard_html, False))
     elif fresh_alerts and args.mode == "alerts":
         win_lbl = f"{win_start_ist.strftime('%H:%M')}–{win_end_ist.strftime('%H:%M IST')}"
         alert_html = format_alert_message(dt, hr, fresh_alerts, window_label=win_lbl)
@@ -152,9 +157,16 @@ def main() -> int:
     tg = TelegramClient(tg_cfg)
     had_error = False
     for kind, msg, silent in messages_to_send:
-        chat_ids = tg_cfg.alerts_chat_ids if kind == "alert" else tg_cfg.digest_chat_ids
+        if kind == "alert":
+            chat_ids = tg_cfg.alerts_chat_ids
+            env_key = "TELEGRAM_ALERTS_CHAT_ID"
+        elif kind == "scorecard":
+            chat_ids = tg_cfg.scorecard_chat_ids
+            env_key = "TELEGRAM_SCORECARD_CHAT_ID"
+        else:
+            chat_ids = tg_cfg.digest_chat_ids
+            env_key = "TELEGRAM_CHAT_ID"
         if not chat_ids:
-            env_key = "TELEGRAM_ALERTS_CHAT_ID" if kind == "alert" else "TELEGRAM_CHAT_ID"
             print(f"[SKIP] Telegram {kind} not sent — {env_key} has no selected chat IDs.")
             continue
         sent_any = False

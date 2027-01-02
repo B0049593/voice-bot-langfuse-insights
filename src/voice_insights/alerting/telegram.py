@@ -40,6 +40,8 @@ class TelegramConfig:
     alerts_chat_id: str
     digest_chat_ids: list[str] = field(default_factory=list)
     alerts_chat_ids: list[str] = field(default_factory=list)
+    scorecard_chat_id: str = ""
+    scorecard_chat_ids: list[str] = field(default_factory=list)
     api_base: str = "https://api.telegram.org"
     verify_ssl: bool = True
     trust_env: bool = True
@@ -50,10 +52,14 @@ class TelegramConfig:
             self.digest_chat_ids = _parse_chat_ids(self.digest_chat_id)
         if not self.alerts_chat_ids and self.alerts_chat_id:
             self.alerts_chat_ids = _parse_chat_ids(self.alerts_chat_id)
+        if not self.scorecard_chat_ids and self.scorecard_chat_id:
+            self.scorecard_chat_ids = _parse_chat_ids(self.scorecard_chat_id)
         if self.digest_chat_ids:
             self.digest_chat_id = self.digest_chat_ids[0]
         if self.alerts_chat_ids:
             self.alerts_chat_id = self.alerts_chat_ids[0]
+        if self.scorecard_chat_ids:
+            self.scorecard_chat_id = self.scorecard_chat_ids[0]
 
     @classmethod
     def from_env(cls, env_file: str | Path | None = None, require_chat_id: bool = True) -> "TelegramConfig":
@@ -64,12 +70,13 @@ class TelegramConfig:
 
         token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         digest_ids = _parse_chat_ids(os.getenv("TELEGRAM_CHAT_ID", ""))
-        # P0 alerts are strictly opt-in: never fall back to all digest groups in TELEGRAM_CHAT_ID
+        # P0 alerts and Executive Scorecard are strictly opt-in: never fall back to all digest groups
         alerts_ids = _parse_chat_ids(os.getenv("TELEGRAM_ALERTS_CHAT_ID", ""))
+        scorecard_ids = _parse_chat_ids(os.getenv("TELEGRAM_SCORECARD_CHAT_ID", ""))
 
         if not token:
             raise ValueError("Missing TELEGRAM_BOT_TOKEN in .env")
-        if require_chat_id and not digest_ids:
+        if require_chat_id and not (digest_ids or alerts_ids or scorecard_ids):
             raise ValueError("Missing TELEGRAM_CHAT_ID in .env (run scripts/telegram_setup_check.py to discover it)")
 
         return cls(
@@ -78,6 +85,8 @@ class TelegramConfig:
             alerts_chat_id=alerts_ids[0] if alerts_ids else "",
             digest_chat_ids=digest_ids,
             alerts_chat_ids=alerts_ids,
+            scorecard_chat_id=scorecard_ids[0] if scorecard_ids else "",
+            scorecard_chat_ids=scorecard_ids,
             api_base=os.getenv("TELEGRAM_API_BASE", "https://api.telegram.org").strip().rstrip("/"),
             verify_ssl=_parse_bool(os.getenv("TELEGRAM_VERIFY_SSL"), default=True),
             trust_env=_parse_bool(os.getenv("TELEGRAM_TRUST_ENV"), default=True),

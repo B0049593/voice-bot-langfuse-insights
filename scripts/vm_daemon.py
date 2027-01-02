@@ -1,9 +1,10 @@
 """Lightweight, zero-cron IST background scheduler for Linux VMs where `crontab` is restricted.
 
 Triggers scripts/vm_cron_run.sh on exact IST wall-clock schedules:
-  - Hourly Digest:     :05 past every hour from 10:05 to 21:05 IST
-  - 15-min P0 Alerts:  :00, :15, :30, :45 from 09:00 to 21:00 IST
-  - EOD Summary:       21:15 IST daily
+  - Hourly Digest:        :05 past every hour from 10:05 to 21:05 IST
+  - Executive Scorecard:  12:05, 15:05, 18:05, 21:05 IST daily
+  - 15-min P0 Alerts:     :00, :15, :30, :45 from 09:00 to 21:00 IST
+  - EOD Summary:          21:15 IST daily
 
 Run via scripts/manage_vm_daemon.sh start|stop|restart|status
 """
@@ -52,13 +53,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     fired_digest: set[tuple[str, int]] = set()
+    fired_scorecard: set[tuple[str, int]] = set()
     fired_alerts: set[tuple[str, int, int]] = set()
     fired_eod: set[str] = set()
 
     now = datetime.now(IST)
     print(
         f"[{now.strftime('%Y-%m-%d %H:%M:%S IST')}] Wi-Fi Voice Bot VM daemon started "
-        f"(digest=10:05-21:05 :05 | alerts=09:00-21:00 */15m | eod=21:15 IST)",
+        f"(digest=10:05-21:05 :05 | scorecard=12:05,15:05,18:05,21:05 | alerts=09:00-21:00 */15m | eod=21:15 IST)",
         flush=True,
     )
 
@@ -69,10 +71,15 @@ def main() -> int:
             hr = now.hour
             mn = now.minute
 
-            # Hourly Leadership Digest: :05 from 10:05 through 21:05 IST (first completed calling hour is 09:00-10:00)
+            # Hourly Ops Digest: :05 from 10:05 through 21:05 IST (first completed calling hour is 09:00-10:00)
             if 10 <= hr <= 21 and mn == 5 and (day, hr) not in fired_digest:
                 fired_digest.add((day, hr))
                 _launch("digest")
+
+            # Executive Scorecard: 12:05, 15:05, 18:05, 21:05 IST daily
+            if hr in (12, 15, 18, 21) and mn == 5 and (day, hr) not in fired_scorecard:
+                fired_scorecard.add((day, hr))
+                _launch("scorecard")
 
             # 15-min P0 Alert Watcher: :00, :15, :30, :45 from 09:00 through 21:00 IST
             if ((9 <= hr <= 20 and mn in (0, 15, 30, 45)) or (hr == 21 and mn == 0)) and (day, hr, mn) not in fired_alerts:
@@ -87,6 +94,7 @@ def main() -> int:
             # Prune old date keys once a day after midnight
             if hr == 0 and mn == 1:
                 fired_digest = {k for k in fired_digest if k[0] == day}
+                fired_scorecard = {k for k in fired_scorecard if k[0] == day}
                 fired_alerts = {k for k in fired_alerts if k[0] == day}
                 fired_eod = {k for k in fired_eod if k == day}
         except Exception as exc:

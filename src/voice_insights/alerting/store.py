@@ -20,7 +20,7 @@ class MetricsStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -326,6 +326,39 @@ class MetricsStore:
                 (date_ist, through_hour_ist),
             ).fetchone()
             return dict(row)
+
+    def get_multi_day_summary(
+        self,
+        end_date_ist: str,
+        through_hour_ist: int,
+        num_days: int = 3,
+    ) -> dict[str, Any]:
+        """Aggregate metrics across the rolling `num_days` window ending at `(end_date_ist, through_hour_ist)`."""
+        end_dt = datetime.strptime(end_date_ist, "%Y-%m-%d")
+        start_dt = end_dt - timedelta(days=max(0, num_days - 1))
+        start_date_ist = start_dt.strftime("%Y-%m-%d")
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(all_connected), 0) AS all_connected,
+                    COALESCE(SUM(human_spoken), 0) AS human_spoken,
+                    COALESCE(SUM(engaged_calls), 0) AS engaged_calls,
+                    COALESCE(SUM(booked), 0) AS booked,
+                    COALESCE(SUM(hard_halluc), 0) AS hard_halluc,
+                    COALESCE(SUM(halluc_links), 0) AS halluc_links,
+                    COALESCE(SUM(stt_errors), 0) AS stt_errors,
+                    COALESCE(SUM(llm_timeouts), 0) AS llm_timeouts
+                FROM hourly_summary
+                WHERE (date_ist >= ? AND date_ist < ?)
+                   OR (date_ist = ? AND hour_ist <= ?)
+                """,
+                (start_date_ist, end_date_ist, end_date_ist, through_hour_ist),
+            ).fetchone()
+            result = dict(row)
+            result["start_date_ist"] = start_date_ist
+            result["end_date_ist"] = end_date_ist
+            return result
 
     def get_hour_circles(self, date_ist: str, hour_ist: int) -> list[dict[str, Any]]:
         with self._connect() as conn:

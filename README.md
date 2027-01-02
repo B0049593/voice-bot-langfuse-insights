@@ -23,8 +23,12 @@ Continuous operational monitoring backed by a local SQLite historical store (`da
   - Circle-level performance table with compact display names, low-volume flagging, day-over-day arrows, and automated plain-English insights
   - AI model comparison (GPT-4.1 vs Gemini calls, bookings, conversion, and median P50 reply latency) and audio/speech health
   - Next-update timestamp (time-only during the day; next-day date + time on end-of-day updates)
+- **Executive Scorecard (`scorecard`)** — concise leadership snapshot scheduled at **12:05, 15:05, 18:05, and 21:05 IST** daily (`TELEGRAM_SCORECARD_CHAT_ID`, opt-in):
+  - Quality & Reliability (`Voice stability`, `Factual accuracy`, `Link accuracy`, `Booking success`)
+  - Clean Call & Booking Funnel (`Answered`, `Spoke`, `Engaged`, `Bookings`, `Paid`, `Conversion (engaged)`, `Conversion (spoke)`)
+  - Top 5 Performing Circles and rolling **3-Day Stability** trend
 - **15-Minute P0 Technical Alert Watcher (`alerts`)** — monitors booking-link failure spikes, CRM disposition 400 errors, missing circle IDs, silent `<10s` call spikes, STT WebSocket errors, LLM timeouts, and P95 voice-to-voice latency with configurable thresholds and per-alert cooldowns.
-- **Separate Multi-Chat Routing** — send hourly digests to one or more chats via `TELEGRAM_CHAT_ID` (comma-separated), while P0 alerts are strictly **opt-in** via `TELEGRAM_ALERTS_CHAT_ID` (never automatically broadcast to all digest groups if left blank).
+- **Separate Multi-Chat Routing** — send hourly digests to one or more chats via `TELEGRAM_CHAT_ID` (comma-separated), while Executive Scorecards (`TELEGRAM_SCORECARD_CHAT_ID`) and P0 alerts (`TELEGRAM_ALERTS_CHAT_ID`) are strictly **opt-in** (never automatically broadcast to all digest groups if left blank).
 - **Zero-Cron Scheduling** — includes a portable Linux VM background scheduler daemon (`scripts/vm_daemon.py`), a `systemd --user` unit template, a `flock`-protected cron wrapper, and a macOS `launchd` helper.
 
 ---
@@ -71,7 +75,7 @@ cp .env.example .env
 | **Langfuse Connection** | `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Intranet / self-hosted Langfuse API credentials |
 | **Intranet TLS & Proxy** | `LANGFUSE_VERIFY_SSL`, `LANGFUSE_CA_BUNDLE`, `LANGFUSE_TIMEOUT`, `LANGFUSE_TRUST_ENV`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Custom CA certs, self-signed SSL toggle, and corporate proxy bypass for intranet hosts |
 | **Call Grouping** | `CALL_GROUP_BY` (`auto` \| `session` \| `trace`), `LANGFUSE_TRACE_NAME`, `LANGFUSE_TAGS`, `LANGFUSE_ENVIRONMENT` | Controls how Langfuse spans map to voice calls |
-| **Telegram Delivery** | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ALERTS_CHAT_ID`, `TELEGRAM_VERIFY_SSL`, `TELEGRAM_TRUST_ENV` | Comma-separated chat IDs for digests (`TELEGRAM_CHAT_ID`) and opt-in P0 alerts (`TELEGRAM_ALERTS_CHAT_ID`) |
+| **Telegram Delivery** | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SCORECARD_CHAT_ID`, `TELEGRAM_ALERTS_CHAT_ID`, `TELEGRAM_VERIFY_SSL`, `TELEGRAM_TRUST_ENV` | Comma-separated chat IDs for Hourly Ops Digests (`TELEGRAM_CHAT_ID`), Executive Scorecards (`TELEGRAM_SCORECARD_CHAT_ID`), and opt-in P0 alerts (`TELEGRAM_ALERTS_CHAT_ID`) |
 | **Alert Thresholds** | `ALERT_CBO_FAIL_PCT`, `ALERT_CBO_MIN_ATTEMPTS`, `ALERT_CIRCLE_CRM_400_PCT`, `ALERT_GLOBAL_CRM_400_PCT`, `ALERT_CIRCLE_MISSING_ID_PCT`, `ALERT_CIRCLE_MIN_CALLS`, `ALERT_SILENT_LT10S_PCT`, `ALERT_STT_WS_ERRORS_MIN`, `ALERT_LLM_TIMEOUTS_MIN`, `ALERT_P95_V2V_MS_MAX`, `ALERT_COOLDOWN_MINUTES` | Overrides for P0 alert triggers and cooldown window |
 | **TaskManager Payments *(Optional)*** | `TASKMANAGER_DB_HOST`, `TASKMANAGER_DB_PORT`, `TASKMANAGER_DB_NAME`, `TASKMANAGER_DB_USER`, `TASKMANAGER_DB_PASSWORD`, `TASKMANAGER_DB_STATEMENT_TIMEOUT_SEC` (default `90`), `TASKMANAGER_DB_CONNECT_TIMEOUT_SEC` (default `15`), `TASKMANAGER_DB_MAX_ATTEMPTS` (default `2`) | Read-only PostgreSQL connection for Bot payment counts in hourly digests |
 | **LLM Transcript QA *(Optional)*** | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_VERIFY_SSL` | OpenAI-compatible gateway for `--with-llm` qualitative scoring |
@@ -149,6 +153,9 @@ scripts/vm_cron_run.sh digest --dry-run
 # Send the latest completed hourly digest
 scripts/vm_cron_run.sh digest
 
+# Dry-run the Executive Scorecard (prints message without sending)
+scripts/vm_cron_run.sh scorecard --dry-run
+
 # Run a specific IST date & hour (e.g., hour 16 = 16:00–17:00 IST -> "Till 17:00 IST")
 scripts/vm_cron_run.sh digest --date 2026-12-30 --hour 16 --dry-run
 
@@ -177,6 +184,7 @@ python scripts/seed_alert_history.py
 
 Default IST schedule (`scripts/vm_daemon.py`):
 - **Hourly Leadership Digest:** `:05` past every hour from **10:05 to 21:05 IST** (first completed calling hour is 09:00–10:00 IST)
+- **Executive Scorecard:** **12:05, 15:05, 18:05, 21:05 IST** daily
 - **P0 Technical Alerts:** every 15 minutes (`:00`, `:15`, `:30`, `:45`) from **09:00 to 21:00 IST**
 - **End-of-Day Summary:** **21:15 IST** daily
 

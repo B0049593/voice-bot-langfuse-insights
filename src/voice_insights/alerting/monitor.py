@@ -20,6 +20,10 @@ import httpx
 
 from voice_insights.config import AppConfig
 
+from .executive_scorecard import (
+    ExecutiveScorecardData,
+    render_executive_scorecard,
+)
 from .leadership_digest import (
     ACTIVE_START_HOUR_IST,
     AUDIO_ALERT_PCT,
@@ -1034,3 +1038,85 @@ def format_hourly_digest(
         next_update_is_next_day=next_update_is_next_day,
     )
     return render_leadership_digest(digest_data)
+
+
+def format_executive_scorecard(
+    store: MetricsStore,
+    summary: dict[str, Any],
+    circles: list[dict[str, Any]],
+    models: list[dict[str, Any]],
+) -> str:
+    """Build the Executive Scorecard Telegram update (HTML <pre>) with rolling 3-day stability."""
+    dt = summary["date_ist"]
+    hr = int(summary["hour_ist"])
+    prev_dt = (datetime.strptime(dt, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    cum_today = store.get_cumulative_summary(dt, hr)
+    cum_circ_today = store.get_cumulative_circles(dt, hr)
+    cum_circ_prev = store.get_cumulative_circles(prev_dt, hr)
+    three_day = store.get_multi_day_summary(dt, hr, num_days=3)
+
+    now_ist = datetime.now(IST)
+    win_start_dt = datetime.strptime(dt, "%Y-%m-%d").replace(hour=hr, tzinfo=IST)
+    win_end_dt = win_start_dt + timedelta(hours=1)
+    is_mid_hour = win_start_dt <= now_ist < win_end_dt
+
+    if is_mid_hour:
+        window_end_hour = now_ist.hour
+        window_end_minute = now_ist.minute
+    else:
+        window_end_hour = hr + 1
+        window_end_minute = 0
+
+    env_file = Path(__file__).resolve().parents[3] / ".env"
+    payments = fetch_taskmanager_payments(
+        report_date=dt,
+        window_end_hour=window_end_hour,
+        window_end_minute=window_end_minute,
+        env_file=env_file if env_file.exists() else None,
+    )
+
+    circle_rows: list[CircleRow] = []
+    for code, c in cum_circ_today.items():
+        if code == "UNKNOWN":
+            continue
+        p = cum_circ_prev.get(code)
+        circle_rows.append(
+            CircleRow(
+                code=code,
+                calls=int(c["all_connected"]),
+                spoke=int(c["human_spoken"]),
+                bookings=int(c["booked"]),
+                paid=payments.today_by_circle.get(code, 0) if payments is not None else None,
+                y_spoke=int(p["human_spoken"]) if p and int(p["human_spoken"]) > 0 else None,
+                y_bookings=int(p["booked"]) if p and int(p["human_spoken"]) > 0 else None,
+            )
+        )
+
+    scorecard_data = ExecutiveScorecardData(
+        report_date=dt,
+        window_end_hour=window_end_hour,
+        window_end_minute=window_end_minute,
+        answered=int(cum_today["all_connected"]),
+        spoke=int(cum_today["human_spoken"]),
+        engaged=int(cum_today["engaged_calls"]),
+        agreed=int(cum_today["agreed"]),
+        cbo_triggered=int(cum_today["cbo_triggered"]),
+        bookings=int(cum_today["booked"]),
+        hard_halluc=int(cum_today["hard_halluc"]),
+        halluc_links=int(cum_today["halluc_links"]),
+        stt_errors=int(cum_today["stt_errors"]),
+        llm_timeouts=int(cum_today["llm_timeouts"]),
+        paid=payments.today_total if payments is not None else None,
+        circles=circle_rows,
+        three_day_start_date=str(three_day["start_date_ist"]),
+        three_day_end_date=str(three_day["end_date_ist"]),
+        three_day_calls=int(three_day["all_connected"]),
+        three_day_conversations=int(three_day["human_spoken"]),
+        three_day_bookings=int(three_day["booked"]),
+        three_day_stt_errors=int(three_day["stt_errors"]),
+        three_day_llm_timeouts=int(three_day["llm_timeouts"]),
+        three_day_hard_halluc=int(three_day["hard_halluc"]),
+        hours_elapsed=max(1, window_end_hour - ACTIVE_START_HOUR_IST),
+    )
+    return render_executive_scorecard(scorecard_data)
